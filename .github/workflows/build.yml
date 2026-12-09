@@ -17,19 +17,17 @@ jobs:
       - name: Compilar
         run: |
           git clone --depth 1 https://github.com/xenosworks/xsdk.git
-                    ls -R
-                    cp "Testerdisk 360" xsdk/samples/hello/main.c
+          cp "Testerdisk 360" xsdk/samples/hello/main.c
           cd xsdk
           export MAKEFLAGS="-j$(nproc)"
           if [ ! -x ~/xsdk-gcc/bin/powerpc-xsdk-elf-gcc ]; then
             bash ./tools/toolchain/build.sh
           fi
           make -j$(nproc)
-          ls -lh build/
-             find . -name 'hello.xex' -exec cp {} ../CrystalDisk360.xex \;
+          find . -name 'hello.xex' -exec cp {} ../CrystalDisk360.xex \;
           ls -lh ../CrystalDisk360.xex
-      - name:           path: CrystalDisk360.xex
+      - name: Subir xex
         uses: actions/upload-artifact@v4
         with:
           name: CrystalDisk360
-          path: xsdk/build/CrystalDisk360.xex
+          path: CrystalDisk360.xex
