@@ -88,8 +88,8 @@ static NTSTATUS ata_comando(uint32_t object, uint8_t features, uint8_t command, 
 	task[5] = 0xA0;
 	task[6] = command;
 	uint32_t returned = 0;
-	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
-		0x4D02C, object, ata, sizeof ata, ata, sizeof ata, &returned);
+NTSTATUS status = IoSynchronousDeviceIoControlRequest(
+0x4D030, object, ata, sizeof ata, ata, sizeof ata, &returned);
 	xsdk_log_write("CrystalDisk360: ATA cmd %02X feat %02X = 0x%08X returned %u regs %02X %02X %02X %02X %02X %02X %02X %02X",
 		command, features, (unsigned)status, (unsigned)returned,
 		ata[32], ata[33], ata[34], ata[35], ata[36], ata[37], ata[38], ata[39]);
