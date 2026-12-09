@@ -26,8 +26,7 @@ jobs:
           make -j$(nproc)
           make samples SAMPLES=hello
           echo "=== API DISPLAY ==="
-          sed -n '1,60p' include/xsdk/text.h
-          git show HEAD:samples/triangle/main.c | grep -n "gpu_\|text_\|present_" | head -n 40
+          ls include/xsdk/
       - name: subir artefacto 
         uses: actions/upload-artifact@v4
         with:
