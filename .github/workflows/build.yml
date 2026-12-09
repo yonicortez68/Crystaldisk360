@@ -26,7 +26,8 @@ jobs:
           make -j$(nproc)
           make samples SAMPLES=hello
           echo "=== API DISPLAY ==="
-          grep -rn -i "smart\|ata\|temperature\|smc\|Harddisk" include/ docs/ src/ 2>/dev/null | head -n 40
+          sed -n '615,660p' include/xsdk/kernel.h
+          grep -rn "Harddisk" docs/ src/ tests/ 2>/dev/null | head -n 30
       - name: subir artefacto 
         uses: actions/upload-artifact@v4
         with:
