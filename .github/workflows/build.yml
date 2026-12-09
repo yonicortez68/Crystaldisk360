@@ -1,0 +1,17 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Revisar xsdk
+        run: |
+          git clone --depth 1 https://github.com/xenosworks/xsdk.git
+          echo "=== ARCHIVOS ==="
+          ls -la xsdk
+          echo "=== SAMPLES ==="
+          ls -la xsdk/samples || true
+          ls -la xsdk/samples/template || true
+          echo "=== README ==="
+          cat xsdk/README.md || cat xsdk/README || true
