@@ -26,7 +26,7 @@ jobs:
           make -j$(nproc)
           make samples SAMPLES=hello
           echo "=== API DISPLAY ==="
-          grep -n "present_open\|present_begin\|text_draw\|draw_rect\|gpu_open" "../Testerdisk 360" | head -n 40
+          sed -n '1,70p' "../Testerdisk 360"
       - name: subir artefacto 
         uses: actions/upload-artifact@v4
         with:
