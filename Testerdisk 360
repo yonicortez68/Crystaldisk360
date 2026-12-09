@@ -18,12 +18,18 @@ enum {
 	CONTENT_SAVED_GAME = 1,
 	DEVICE_TYPE_HDD = 1,
 	MAX_DEVICES = 8,
+	IOCTL_SMART_GET_VERSION = 0x74080,
+	IOCTL_SMART_RCV_DRIVE_DATA = 0x7C088,
 };
 
 static char linea_nombre[64] = "Disco: buscando...";
 static char linea_total[64] = "Capacidad: --";
 static char linea_libre[64] = "Libre: --";
 static char linea_uso[64] = "Uso: --";
+static char linea_smart1[64] = "SMART version: --";
+static char linea_smart2[64] = "SMART datos: --";
+static char linea_horas[64] = "Horas encendido: --";
+static char linea_temp[64] = "Temperatura: -- C";
 
 static void leer_disco(void)
 {
@@ -52,11 +58,65 @@ static void leer_disco(void)
 				(unsigned)(libre >> 30), (unsigned)((libre % (1ull << 30)) * 10 >> 30));
 			snprintf(linea_uso, sizeof linea_uso, "Uso: %u%%",
 				total ? (unsigned)((total - libre) * 100 / total) : 0);
-			xsdk_log_write("CrystalDisk360: %s total %u libre %u", nombre,
-				(unsigned)(total >> 20), (unsigned)(libre >> 20));
 		}
 	}
 	(void)NtClose(enumerator);
+}
+
+static void probar_smart(void)
+{
+	static const char *const DISK = "\\Device\\Harddisk0\\Partition0";
+	const ANSI_STRING name = { (uint16_t)strlen(DISK), (uint16_t)(strlen(DISK) + 1), DISK };
+	uint32_t object = 0;
+	NTSTATUS status = ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, &object);
+	if (!NT_SUCCESS(status) || !object) {
+		snprintf(linea_smart1, sizeof linea_smart1, "SMART: no abrio disco 0x%08X", (unsigned)status);
+		return;
+	}
+	static uint8_t version[24];
+	uint32_t returned = 0;
+	status = IoSynchronousDeviceIoControlRequest(
+		IOCTL_SMART_GET_VERSION, object, NULL, 0, version, sizeof version, &returned);
+	snprintf(linea_smart1, sizeof linea_smart1, "SMART version: 0x%08X (%u bytes)",
+		(unsigned)status, (unsigned)returned);
+	xsdk_log_write("CrystalDisk360: SMART get version 0x%08X returned %u", (unsigned)status, (unsigned)returned);
+
+	// SENDCMDINPARAMS: buffer size, IDE registers, drive number, reserved.
+	static uint8_t input[36];
+	memset(input, 0, sizeof input);
+	*(uint32_t *)(input + 0) = 512;
+	input[4] = 0xD0; // SMART READ DATA
+	input[5] = 1;    // sector count
+	input[6] = 1;    // sector number
+	input[7] = 0x4F; // cylinder low
+	input[8] = 0xC2; // cylinder high
+	input[9] = 0xA0; // drive/head
+	input[10] = 0xB0; // SMART command
+	input[12] = 0;   // drive number
+	static uint8_t output[16 + 512];
+	memset(output, 0, sizeof output);
+	returned = 0;
+	status = IoSynchronousDeviceIoControlRequest(
+		IOCTL_SMART_RCV_DRIVE_DATA, object, input, sizeof input, output, sizeof output, &returned);
+	snprintf(linea_smart2, sizeof linea_smart2, "SMART datos: 0x%08X (%u bytes)",
+		(unsigned)status, (unsigned)returned);
+	xsdk_log_write("CrystalDisk360: SMART rcv 0x%08X returned %u", (unsigned)status, (unsigned)returned);
+	if (NT_SUCCESS(status)) {
+		const uint8_t *data = output + 16;
+		for (uint32_t i = 0; i < 30; i++) {
+			const uint8_t *attr = data + 2 + i * 12;
+			uint64_t raw = 0;
+			for (int b = 5; b >= 0; b--)
+				raw = raw << 8 | attr[5 + b];
+			if (attr[0] == 9)
+				snprintf(linea_horas, sizeof linea_horas, "Horas encendido: %u", (unsigned)raw);
+			if (attr[0] == 194)
+				snprintf(linea_temp, sizeof linea_temp, "Temperatura: %u C", (unsigned)(raw & 0xFF));
+			if (attr[0])
+				xsdk_log_write("CrystalDisk360: attr %u raw %u", (unsigned)attr[0], (unsigned)raw);
+		}
+	}
+	(void)ObDereferenceObject(object);
 }
 
 static void run(uint32_t width, uint32_t height)
@@ -70,13 +130,17 @@ static void run(uint32_t width, uint32_t height)
 		if (!NT_SUCCESS(status))
 			return;
 		xsdk_gpu_set_target(width, height);
-		xsdk_text_draw(60, 40, 3, 0xFF00E5FF, "CrystalDisk360");
-		xsdk_text_draw(60, height / 4, 2, 0xFFFFFFFF, "Salud del disco duro");
-		xsdk_text_draw(60, height / 4 + 60, 2, 0xFFB0B0B0, linea_nombre);
-		xsdk_text_draw(60, height / 4 + 120, 2, 0xFFB0B0B0, linea_total);
-		xsdk_text_draw(60, height / 4 + 180, 2, 0xFFB0B0B0, linea_libre);
-		xsdk_text_draw(60, height / 4 + 240, 2, 0xFFB0B0B0, linea_uso);
-		xsdk_text_draw(60, height - 60, 1, 0xFF808080, "Presiona Back para salir");
+		xsdk_text_draw(60, 30, 3, 0xFF00E5FF, "CrystalDisk360");
+		xsdk_text_draw(60, height / 5, 2, 0xFFFFFFFF, "Salud del disco duro");
+		xsdk_text_draw(60, height / 5 + 50, 2, 0xFFB0B0B0, linea_nombre);
+		xsdk_text_draw(60, height / 5 + 100, 2, 0xFFB0B0B0, linea_total);
+		xsdk_text_draw(60, height / 5 + 150, 2, 0xFFB0B0B0, linea_libre);
+		xsdk_text_draw(60, height / 5 + 200, 2, 0xFFB0B0B0, linea_uso);
+		xsdk_text_draw(60, height - 150, 1, 0xFFFFFF00, linea_smart1);
+		xsdk_text_draw(60, height - 125, 1, 0xFFFFFF00, linea_smart2);
+		xsdk_text_draw(60, height - 100, 1, 0xFF00FF00, linea_horas);
+		xsdk_text_draw(60, height - 75, 1, 0xFF00FF00, linea_temp);
+		xsdk_text_draw(60, height - 45, 1, 0xFF808080, "Presiona Back para salir");
 		xsdk_gpu_resolve(address, width, height, CLEAR_ARGB);
 		xsdk_present_end();
 	}
@@ -98,6 +162,7 @@ int main(void)
 	if (!NT_SUCCESS(status))
 		xsdk_log_write("CrystalDisk360: text_open fallo 0x%08X", (unsigned)status);
 	leer_disco();
+	probar_smart();
 	run(width, height);
 	xsdk_text_close();
 	xsdk_present_close();
