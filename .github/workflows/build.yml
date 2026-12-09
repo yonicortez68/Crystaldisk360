@@ -24,8 +24,10 @@ jobs:
             bash ./tools/toolchain/build.sh
           fi
           make -j$(nproc)
-          find . -name 'hello.xex' -exec cp {} ../CrystalDisk360.xex \;
-          ls -lh ../CrystalDisk360.xex
+                    echo "=== XEX EN BUILD ==="
+          ls build/*.xex
+          echo "=== HELLO EN MAKEFILE ==="
+          grep -rn "hello" Makefile mk/ 2>/dev/null | head -n 40
       - name: Subir xex
         uses: actions/upload-artifact@v4
         with:
