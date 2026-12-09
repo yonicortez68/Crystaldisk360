@@ -14,16 +14,10 @@ jobs:
         with:
           path: ~/xsdk-gcc
           key: xsdk-gcc-v2
-      - name: Explorar xsdk
-        run: |
-          git clone --depth 1 https://github.com/xenosworks/xsdk.git
-          cd xsdk
-          echo "=== TEMPLATE MAIN ==="
-          cat samples/template/main.c
-          echo "=== QUIEN USA TEXTO ==="
-          grep -rl "xsdk_text_draw" samples/ || true
       - name: Compilar
         run: |
+          git clone --depth 1 https://github.com/xenosworks/xsdk.git
+          cp main.c xsdk/samples/hello/main.c
           cd xsdk
           export MAKEFLAGS="-j$(nproc)"
           if [ ! -x ~/xsdk-gcc/bin/powerpc-xsdk-elf-gcc ]; then
@@ -31,8 +25,9 @@ jobs:
           fi
           make -j$(nproc)
           ls -lh build/
+          cp build/hello.xex build/CrystalDisk360.xex || cp build/*.xex build/CrystalDisk360.xex
       - name: Subir xex
         uses: actions/upload-artifact@v4
         with:
           name: CrystalDisk360
-          path: xsdk/build/*.xex
+          path: xsdk/build/CrystalDisk360.xex
