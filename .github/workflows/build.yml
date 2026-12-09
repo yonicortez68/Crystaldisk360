@@ -25,7 +25,7 @@ jobs:
           fi
           make -j$(nproc)
           make samples SAMPLES=hello
-          echo "=== API DISPLAY ===
+          echo "=== API DISPLAY ==="
           grep -n "CONTENT_DEVICE\|XamContent\|ContentGet\|device" include/xsdk/kernel.h include/xsdk/xam.h | head -n 40
       - name: subir artefacto 
         uses: actions/upload-artifact@v4
