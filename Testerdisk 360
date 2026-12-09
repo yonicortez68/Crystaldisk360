@@ -160,7 +160,7 @@ int main(void)
 		return 1;
 	uint32_t width = 0;
 	uint32_t height = 0;
-	status = xsdk_present_open(XSDK_DISPLAY_720P, BUFFERS, SWAP_ITERVAL, &width, &height);
+	status = xsdk_present_open(XSDK_DISPLAY_720P, BUFFERS, SWAP_INTERVAL, &width, &height);
 	if (!NT_SUCCESS(status))
 		return 1;
 	status = xsdk_text_open();
