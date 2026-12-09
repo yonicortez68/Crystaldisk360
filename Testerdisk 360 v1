@@ -1,0 +1,106 @@
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "xsdk/gpu.h"
+#include "xsdk/kernel.h"
+#include "xsdk/log.h"
+#include "xsdk/present.h"
+#include "xsdk/splash.h"
+#include "xsdk/text.h"
+
+enum {
+	SPLASH_MS = 2000,
+	BUFFERS = 2,
+	SWAP_INTERVAL = 1,
+	BEGIN_TIMEOUT_MS = 5000,
+	CLEAR_ARGB = 0xFF101820,
+	CONTENT_SAVED_GAME = 1,
+	DEVICE_TYPE_HDD = 1,
+	MAX_DEVICES = 8,
+};
+
+static char linea_nombre[64] = "Disco: buscando...";
+static char linea_total[64] = "Capacidad: --";
+static char linea_libre[64] = "Libre: --";
+static char linea_uso[64] = "Uso: --";
+
+static void leer_disco(void)
+{
+	uint32_t bytes = 0;
+	HANDLE enumerator = 0;
+	uint32_t result = XamContentCreateDeviceEnumerator(CONTENT_SAVED_GAME, 0, MAX_DEVICES, &bytes, &enumerator);
+	if (result != ERROR_SUCCESS) {
+		snprintf(linea_nombre, sizeof linea_nombre, "Disco: error 0x%08X", (unsigned)result);
+		return;
+	}
+	CONTENT_DEVICE_DATA devices[MAX_DEVICES];
+	uint32_t count = 0;
+	while (XamEnumerate(enumerator, 0, devices, sizeof devices, &count, NULL) == ERROR_SUCCESS && count) {
+		for (uint32_t i = 0; i < count && i < MAX_DEVICES; i++) {
+			if (devices[i].device_type != DEVICE_TYPE_HDD)
+				continue;
+			char nombre[29] = { 0 };
+			for (uint32_t j = 0; j < 28 && devices[i].name[j]; j++)
+				nombre[j] = devices[i].name[j] < 128 ? (char)devices[i].name[j] : '?';
+			uint64_t total = devices[i].total_bytes;
+			uint64_t libre = devices[i].free_bytes;
+			snprintf(linea_nombre, sizeof linea_nombre, "Disco: %s", nombre);
+			snprintf(linea_total, sizeof linea_total, "Capacidad: %u.%u GB",
+				(unsigned)(total >> 30), (unsigned)((total % (1ull << 30)) * 10 >> 30));
+			snprintf(linea_libre, sizeof linea_libre, "Libre: %u.%u GB",
+				(unsigned)(libre >> 30), (unsigned)((libre % (1ull << 30)) * 10 >> 30));
+			snprintf(linea_uso, sizeof linea_uso, "Uso: %u%%",
+				total ? (unsigned)((total - libre) * 100 / total) : 0);
+			xsdk_log_write("CrystalDisk360: %s total %u libre %u", nombre,
+				(unsigned)(total >> 20), (unsigned)(libre >> 20));
+		}
+	}
+	(void)NtClose(enumerator);
+}
+
+static void run(uint32_t width, uint32_t height)
+{
+	for (;;) {
+		INPUT_STATE input = { 0 };
+		if (XamInputGetState(0, 0, &input) == ERROR_SUCCESS && input.gamepad.buttons & INPUT_GAMEPAD_BACK)
+			return;
+		uint32_t address;
+		const NTSTATUS status = xsdk_present_begin(&address, BEGIN_TIMEOUT_MS);
+		if (!NT_SUCCESS(status))
+			return;
+		xsdk_gpu_set_target(width, height);
+		xsdk_text_draw(60, 40, 3, 0xFF00E5FF, "CrystalDisk360");
+		xsdk_text_draw(60, height / 4, 2, 0xFFFFFFFF, "Salud del disco duro");
+		xsdk_text_draw(60, height / 4 + 60, 2, 0xFFB0B0B0, linea_nombre);
+		xsdk_text_draw(60, height / 4 + 120, 2, 0xFFB0B0B0, linea_total);
+		xsdk_text_draw(60, height / 4 + 180, 2, 0xFFB0B0B0, linea_libre);
+		xsdk_text_draw(60, height / 4 + 240, 2, 0xFFB0B0B0, linea_uso);
+		xsdk_text_draw(60, height - 60, 1, 0xFF808080, "Presiona Back para salir");
+		xsdk_gpu_resolve(address, width, height, CLEAR_ARGB);
+		xsdk_present_end();
+	}
+}
+
+int main(void)
+{
+	xsdk_log_write("CrystalDisk360: inicio");
+	xsdk_splash_show(SPLASH_MS);
+	NTSTATUS status = xsdk_gpu_open();
+	if (!NT_SUCCESS(status))
+		return 1;
+	uint32_t width = 0;
+	uint32_t height = 0;
+	status = xsdk_present_open(XSDK_DISPLAY_720P, BUFFERS, SWAP_INTERVAL, &width, &height);
+	if (!NT_SUCCESS(status))
+		return 1;
+	status = xsdk_text_open();
+	if (!NT_SUCCESS(status))
+		xsdk_log_write("CrystalDisk360: text_open fallo 0x%08X", (unsigned)status);
+	leer_disco();
+	run(width, height);
+	xsdk_text_close();
+	xsdk_present_close();
+	xsdk_gpu_close();
+	return 0;
+}
