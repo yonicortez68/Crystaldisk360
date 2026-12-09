@@ -5,13 +5,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Revisar xsdk
+      - name: Ver guia y plantilla
         run: |
           git clone --depth 1 https://github.com/xenosworks/xsdk.git
-          echo "=== ARCHIVOS ==="
-          ls -la xsdk
-          echo "=== SAMPLES ==="
-          ls -la xsdk/samples || true
+          echo "=== GETTING STARTED ==="
+          cat xsdk/docs/GETTING_STARTED.md || true
+          echo "=== TEMPLATE ==="
           ls -la xsdk/samples/template || true
-          echo "=== README ==="
-          cat xsdk/README.md || cat xsdk/README || true
+          cat xsdk/samples/template/CMakeLists.txt || true
+          cat xsdk/samples/template/*.c || true
+          cat xsdk/samples/template/*.cpp || true
+      - name: Cache compilador
+        uses: actions/cache@v4
+        with:
+          path: ~/xsdk-gcc
+          key: xsdk-gcc-v1
+      - name: Compilar toolchain y xex de prueba
+        run: |
+          cd xsdk
+          if [ ! -x ~/xsdk-gcc/bin/powerpc-xsdk-elf-gcc ]; then
+            ./tools/toolchain/build.sh
+          fi
+          make -j$(nproc)
+          ls -lh build/
+      - name: Subir xex
+        uses: actions/upload-artifact@v4
+        with:
+          name: CrystalDisk360
+          path: xsdk/build/*.xex
