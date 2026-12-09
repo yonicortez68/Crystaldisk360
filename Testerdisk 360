@@ -70,59 +70,59 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static void probar_smart(void)
+static NTSTATUS ata_comando(uint32_t object, uint8_t features, uint8_t command, uint8_t *data)
 {
-	static const char *const paths[3] = {
-		"\\Device\\Harddisk0\\Partition1",
-		"\\Device\\Harddisk0",
-		"\\Device\\Harddisk0\\Partition0",
-	};
-	static uint8_t version[24];
-	for (int i = 0; i < 2; i++) {
-		uint32_t object = 0;
-		NTSTATUS status = abrir(paths[i], &object);
-		if (NT_SUCCESS(status) && object) {
-			uint32_t returned = 0;
-			status = IoSynchronousDeviceIoControlRequest(
-				IOCTL_SMART_GET_VERSION, object, NULL, 0, version, sizeof version, &returned);
-			(void)ObDereferenceObject(object);
-		}
-		if (i == 0)
-			snprintf(linea_smart1, sizeof linea_smart1, "SMART en Partition1: 0x%08X", (unsigned)status);
-		else
-			snprintf(linea_smart2, sizeof linea_smart2, "SMART en Harddisk0: 0x%08X", (unsigned)status);
-		xsdk_log_write("CrystalDisk360: SMART version en %s = 0x%08X", paths[i], (unsigned)status);
-	}
-
-	// ATA pass-through en Partition0: estructura de Windows, datos despues de la cabecera.
-	uint32_t object = 0;
-	NTSTATUS status = abrir(paths[2], &object);
-	if (!NT_SUCCESS(status) || !object) {
-		snprintf(linea_horas, sizeof linea_horas, "ATA: no abrio disco 0x%08X", (unsigned)status);
-		return;
-	}
 	static uint8_t ata[40 + 512];
 	memset(ata, 0, sizeof ata);
-	*(uint16_t *)(ata + 0) = 40;          // Length
-	*(uint16_t *)(ata + 2) = 0x0003;      // AtaFlags: DRDY + DATA_IN
-	*(uint32_t *)(ata + 8) = 512;         // DataTransferLength
-	*(uint32_t *)(ata + 12) = 10;         // TimeOutValue, segundos
-	*(uint32_t *)(ata + 20) = 40;         // DataBufferOffset
-	uint8_t *task = ata + 32;             // CurrentTaskFile
-	task[0] = 0xD0; // features: SMART READ DATA
-	task[1] = 1;    // sector count
-	task[2] = 1;    // lba low
-	task[3] = 0x4F; // lba mid
-	task[4] = 0xC2; // lba high
-	task[5] = 0xA0; // device
-	task[6] = 0xB0; // command: SMART
+	*(uint16_t *)(ata + 0) = 40;
+	*(uint16_t *)(ata + 2) = 0x0003;
+	*(uint32_t *)(ata + 8) = 512;
+	*(uint32_t *)(ata + 12) = 10;
+	*(uint32_t *)(ata + 20) = 40;
+	uint8_t *task = ata + 32;
+	task[0] = features;
+	task[1] = 1;
+	task[2] = 1;
+	task[3] = 0x4F;
+	task[4] = 0xC2;
+	task[5] = 0xA0;
+	task[6] = command;
 	uint32_t returned = 0;
-	status = IoSynchronousDeviceIoControlRequest(0x4D02C, object, ata, sizeof ata, ata, sizeof ata, &returned);
-	snprintf(linea_horas, sizeof linea_horas, "ATA pass-through: 0x%08X (%u bytes)",
-		(unsigned)status, (unsigned)returned);
-	xsdk_log_write("CrystalDisk360: ATA pass-through 0x%08X returned %u", (unsigned)status, (unsigned)returned);
+	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
+		0x4D02C, object, ata, sizeof ata, ata, sizeof ata, &returned);
+	xsdk_log_write("CrystalDisk360: ATA cmd %02X feat %02X = 0x%08X returned %u regs %02X %02X %02X %02X %02X %02X %02X %02X",
+		command, features, (unsigned)status, (unsigned)returned,
+		ata[32], ata[33], ata[34], ata[35], ata[36], ata[37], ata[38], ata[39]);
+	memcpy(data, ata + 40, 512);
+	return status;
+}
+
+static void probar_smart(void)
+{
+	uint32_t object = 0;
+	NTSTATUS status = abrir("\\Device\\Harddisk0\\Partition0", &object);
+	if (!NT_SUCCESS(status) || !object) {
+		snprintf(linea_smart1, sizeof linea_smart1, "ATA: no abrio disco 0x%08X", (unsigned)status);
+		return;
+	}
+	static uint8_t data[512];
+
+	// Primero IDENTIFY DEVICE, el comando mas simple.
+	status = ata_comando(object, 0, 0xEC, data);
+	snprintf(linea_smart1, sizeof linea_smart1, "IDENTIFY: 0x%08X", (unsigned)status);
 	if (NT_SUCCESS(status)) {
-		const uint8_t *data = ata + 40;
+		char modelo[41] = { 0 };
+		for (int i = 0; i < 40; i += 2) {
+			modelo[i] = data[54 + i + 1];
+			modelo[i + 1] = data[54 + i];
+		}
+		snprintf(linea_smart2, sizeof linea_smart2, "Modelo: %s", modelo);
+	}
+
+	// Luego SMART READ DATA.
+	status = ata_comando(object, 0xD0, 0xB0, data);
+	snprintf(linea_horas, sizeof linea_horas, "SMART READ: 0x%08X", (unsigned)status);
+	if (NT_SUCCESS(status)) {
 		for (uint32_t i = 0; i < 30; i++) {
 			const uint8_t *attr = data + 2 + i * 12;
 			uint64_t raw = 0;
@@ -138,7 +138,6 @@ static void probar_smart(void)
 	}
 	(void)ObDereferenceObject(object);
 }
-
 static void run(uint32_t width, uint32_t height)
 {
 	for (;;) {
