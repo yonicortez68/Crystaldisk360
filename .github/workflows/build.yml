@@ -18,14 +18,12 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/xenosworks/xsdk.git
           cd xsdk
-          echo "=== AGENTS TEMPLATE ==="
-          cat samples/template/AGENTS.md
-          echo "=== HELLO MAIN ==="
-          cat samples/hello/main.c
-          echo "=== TEXT H ==="
-          cat include/xsdk/text.h
-          echo "=== PRESENT H ==="
-          cat include/xsdk/present.h
+          echo "=== TEMPLATE LS ==="
+          ls -la samples/template/
+          echo "=== TEMPLATE CMAKE ==="
+          cat samples/template/CMakeLists.txt
+          echo "=== TEXT SAMPLE ==="
+          cat samples/text/main.c
       - name: Compilar
         run: |
           cd xsdk
