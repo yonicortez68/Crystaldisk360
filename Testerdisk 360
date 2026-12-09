@@ -72,14 +72,14 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 
 static NTSTATUS ata_comando(uint32_t object, uint8_t features, uint8_t command, uint8_t *data)
 {
-	static uint8_t ata[40 + 512];
+	static uint8_t ata[36 + 512];
 	memset(ata, 0, sizeof ata);
-	*(uint16_t *)(ata + 0) = 40;
+	*(uint16_t *)(ata + 0) = 36;
 	*(uint16_t *)(ata + 2) = 0x0003;
 	*(uint32_t *)(ata + 8) = 512;
 	*(uint32_t *)(ata + 12) = 10;
-	*(uint32_t *)(ata + 20) = 40;
-	uint8_t *task = ata + 32;
+	*(uint32_t *)(ata + 16) = 36;
+	uint8_t *task = ata + 28;
 	task[0] = features;
 	task[1] = 1;
 	task[2] = 1;
@@ -88,12 +88,12 @@ static NTSTATUS ata_comando(uint32_t object, uint8_t features, uint8_t command, 
 	task[5] = 0xA0;
 	task[6] = command;
 	uint32_t returned = 0;
-NTSTATUS status = IoSynchronousDeviceIoControlRequest(
-0x4D030, object, ata, sizeof ata, ata, sizeof ata, &returned);
+	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
+		0x4D02C, object, ata, sizeof ata, ata, sizeof ata, &returned);
 	xsdk_log_write("CrystalDisk360: ATA cmd %02X feat %02X = 0x%08X returned %u regs %02X %02X %02X %02X %02X %02X %02X %02X",
 		command, features, (unsigned)status, (unsigned)returned,
-		ata[32], ata[33], ata[34], ata[35], ata[36], ata[37], ata[38], ata[39]);
-	memcpy(data, ata + 40, 512);
+		ata[28], ata[29], ata[30], ata[31], ata[32], ata[33], ata[34], ata[35]);
+	memcpy(data, ata + 36, 512);
 	return status;
 }
 
@@ -107,7 +107,6 @@ static void probar_smart(void)
 	}
 	static uint8_t data[512];
 
-	// Primero IDENTIFY DEVICE, el comando mas simple.
 	status = ata_comando(object, 0, 0xEC, data);
 	snprintf(linea_smart1, sizeof linea_smart1, "IDENTIFY: 0x%08X", (unsigned)status);
 	if (NT_SUCCESS(status)) {
@@ -119,7 +118,6 @@ static void probar_smart(void)
 		snprintf(linea_smart2, sizeof linea_smart2, "Modelo: %s", modelo);
 	}
 
-	// Luego SMART READ DATA.
 	status = ata_comando(object, 0xD0, 0xB0, data);
 	snprintf(linea_horas, sizeof linea_horas, "SMART READ: 0x%08X", (unsigned)status);
 	if (NT_SUCCESS(status)) {
