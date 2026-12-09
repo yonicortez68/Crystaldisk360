@@ -63,46 +63,66 @@ static void leer_disco(void)
 	(void)NtClose(enumerator);
 }
 
+static NTSTATUS abrir(const char *path, uint32_t *object)
+{
+	const ANSI_STRING name = { (uint16_t)strlen(path), (uint16_t)(strlen(path) + 1), path };
+	*object = 0;
+	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
+}
+
 static void probar_smart(void)
 {
-	static const char *const DISK = "\\Device\\Harddisk0\\Partition0";
-	const ANSI_STRING name = { (uint16_t)strlen(DISK), (uint16_t)(strlen(DISK) + 1), DISK };
+	static const char *const paths[3] = {
+		"\\Device\\Harddisk0\\Partition1",
+		"\\Device\\Harddisk0",
+		"\\Device\\Harddisk0\\Partition0",
+	};
+	static uint8_t version[24];
+	for (int i = 0; i < 2; i++) {
+		uint32_t object = 0;
+		NTSTATUS status = abrir(paths[i], &object);
+		if (NT_SUCCESS(status) && object) {
+			uint32_t returned = 0;
+			status = IoSynchronousDeviceIoControlRequest(
+				IOCTL_SMART_GET_VERSION, object, NULL, 0, version, sizeof version, &returned);
+			(void)ObDereferenceObject(object);
+		}
+		if (i == 0)
+			snprintf(linea_smart1, sizeof linea_smart1, "SMART en Partition1: 0x%08X", (unsigned)status);
+		else
+			snprintf(linea_smart2, sizeof linea_smart2, "SMART en Harddisk0: 0x%08X", (unsigned)status);
+		xsdk_log_write("CrystalDisk360: SMART version en %s = 0x%08X", paths[i], (unsigned)status);
+	}
+
+	// ATA pass-through en Partition0: estructura de Windows, datos despues de la cabecera.
 	uint32_t object = 0;
-	NTSTATUS status = ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, &object);
+	NTSTATUS status = abrir(paths[2], &object);
 	if (!NT_SUCCESS(status) || !object) {
-		snprintf(linea_smart1, sizeof linea_smart1, "SMART: no abrio disco 0x%08X", (unsigned)status);
+		snprintf(linea_horas, sizeof linea_horas, "ATA: no abrio disco 0x%08X", (unsigned)status);
 		return;
 	}
-	static uint8_t version[24];
+	static uint8_t ata[48 + 512];
+	memset(ata, 0, sizeof ata);
+	*(uint16_t *)(ata + 0) = 48;          // Length
+	*(uint16_t *)(ata + 2) = 0x0003;      // AtaFlags: DRDY + DATA_IN
+	*(uint32_t *)(ata + 8) = 512;         // DataTransferLength
+	*(uint32_t *)(ata + 12) = 10;         // TimeOutValue, segundos
+	*(uint32_t *)(ata + 20) = 48;         // DataBufferOffset
+	uint8_t *task = ata + 32;             // CurrentTaskFile
+	task[0] = 0xD0; // features: SMART READ DATA
+	task[1] = 1;    // sector count
+	task[2] = 1;    // lba low
+	task[3] = 0x4F; // lba mid
+	task[4] = 0xC2; // lba high
+	task[5] = 0xA0; // device
+	task[6] = 0xB0; // command: SMART
 	uint32_t returned = 0;
-	status = IoSynchronousDeviceIoControlRequest(
-		IOCTL_SMART_GET_VERSION, object, NULL, 0, version, sizeof version, &returned);
-	snprintf(linea_smart1, sizeof linea_smart1, "SMART version: 0x%08X (%u bytes)",
+	status = IoSynchronousDeviceIoControlRequest(0x4D02C, object, ata, sizeof ata, ata, sizeof ata, &returned);
+	snprintf(linea_horas, sizeof linea_horas, "ATA pass-through: 0x%08X (%u bytes)",
 		(unsigned)status, (unsigned)returned);
-	xsdk_log_write("CrystalDisk360: SMART get version 0x%08X returned %u", (unsigned)status, (unsigned)returned);
-
-	// SENDCMDINPARAMS: buffer size, IDE registers, drive number, reserved.
-	static uint8_t input[36];
-	memset(input, 0, sizeof input);
-	*(uint32_t *)(input + 0) = 512;
-	input[4] = 0xD0; // SMART READ DATA
-	input[5] = 1;    // sector count
-	input[6] = 1;    // sector number
-	input[7] = 0x4F; // cylinder low
-	input[8] = 0xC2; // cylinder high
-	input[9] = 0xA0; // drive/head
-	input[10] = 0xB0; // SMART command
-	input[12] = 0;   // drive number
-	static uint8_t output[16 + 512];
-	memset(output, 0, sizeof output);
-	returned = 0;
-	status = IoSynchronousDeviceIoControlRequest(
-		IOCTL_SMART_RCV_DRIVE_DATA, object, input, sizeof input, output, sizeof output, &returned);
-	snprintf(linea_smart2, sizeof linea_smart2, "SMART datos: 0x%08X (%u bytes)",
-		(unsigned)status, (unsigned)returned);
-	xsdk_log_write("CrystalDisk360: SMART rcv 0x%08X returned %u", (unsigned)status, (unsigned)returned);
+	xsdk_log_write("CrystalDisk360: ATA pass-through 0x%08X returned %u", (unsigned)status, (unsigned)returned);
 	if (NT_SUCCESS(status)) {
-		const uint8_t *data = output + 16;
+		const uint8_t *data = ata + 48;
 		for (uint32_t i = 0; i < 30; i++) {
 			const uint8_t *attr = data + 2 + i * 12;
 			uint64_t raw = 0;
