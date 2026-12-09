@@ -26,7 +26,8 @@ jobs:
           make -j$(nproc)
           make samples SAMPLES=hello
           echo "=== API DISPLAY ==="
-          grep -rn "display\|present_open" include/ | head -n 40
+          sed -n '1,60p' include/xsdk/display.h
+          sed -n '1,60p' include/xsdk/present.h
       - name: subir artefacto 
         uses: actions/upload-artifact@v4
         with:
