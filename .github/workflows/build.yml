@@ -18,12 +18,10 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/xenosworks/xsdk.git
           cd xsdk
-          echo "=== TEMPLATE LS ==="
-          ls -la samples/template/
-          echo "=== TEMPLATE CMAKE ==="
-          cat samples/template/CMakeLists.txt
-          echo "=== TEXT SAMPLE ==="
-          cat samples/text/main.c
+          echo "=== TEMPLATE MAIN ==="
+          cat samples/template/main.c
+          echo "=== QUIEN USA TEXTO ==="
+          grep -rl "xsdk_text_draw" samples/ || true
       - name: Compilar
         run: |
           cd xsdk
