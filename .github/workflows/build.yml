@@ -5,18 +5,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Ver guia y plantilla
-        run: |
-          git clone --depth 1 https://github.com/xenosworks/xsdk.git
-          echo "=== GETTING STARTED ==="
-          cat xsdk/docs/GETTING_STARTED.md || true
-          echo "=== TEMPLATE ==="
-          ls -la xsdk/samples/template || true
-          cat xsdk/samples/template/CMakeLists.txt || true
-          cat xsdk/samples/template/*.c || true
-          cat xsdk/samples/template/*.cpp || true
-          echo "=== BUILD SH ==="
-          cat xsdk/tools/toolchain/build.sh || true
       - name: Instalar dependencias
         run: |
           sudo apt-get update
@@ -26,16 +14,27 @@ jobs:
         with:
           path: ~/xsdk-gcc
           key: xsdk-gcc-v2
-      - name: Compilar toolchain y xex de prueba
+      - name: Explorar xsdk
+        run: |
+          git clone --depth 1 https://github.com/xenosworks/xsdk.git
+          cd xsdk
+          echo "=== SAMPLES ==="
+          ls samples/
+          echo "=== TEMPLATE FILES ==="
+          ls -la samples/template/
+          cat samples/template/CMakeLists.txt || true
+          echo "=== MAKEFILE ==="
+          cat Makefile || true
+          echo "=== HEADERS ==="
+          find . -path ./tools -prune -o -name "*.h" -print | head -50
+          echo "=== TEXTO Y DIBUJO ==="
+          grep -RniE "draw_text|font|glyph|fill_rect|draw_rect|triangle" --include="*.h" --include="*.c" . | grep -v tools/toolchain | head -100 || true
+      - name: Compilar
         run: |
           cd xsdk
+          export MAKEFLAGS="-j$(nproc)"
           if [ ! -x ~/xsdk-gcc/bin/powerpc-xsdk-elf-gcc ]; then
-            bash ./tools/toolchain/build.sh || {
-              echo "=== FALLO, BUSCANDO LOGS ==="
-              find . ~/xsdk-gcc -name "*.log" 2>/dev/null | head -20
-              for f in $(find . -name "*.log" 2>/dev/null | head -5); do echo "--- $f ---"; tail -100 "$f"; done
-              exit 1
-            }
+            bash ./tools/toolchain/build.sh
           fi
           make -j$(nproc)
           ls -lh build/
@@ -44,3 +43,4 @@ jobs:
         with:
           name: CrystalDisk360
           path: xsdk/build/*.xex
+    
