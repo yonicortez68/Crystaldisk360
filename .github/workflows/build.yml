@@ -26,8 +26,7 @@ jobs:
           make -j$(nproc)
           make samples SAMPLES=hello
           echo "=== API DISPLAY ==="  
-          grep -rn "Harddisk" docs/ src/ tests/ 2>/dev/null | head -n 30
-          sed -n '1,120p' tests/probe_hdd_security.c
+          grep -rn "0x700\|IOCTL_DISK\|DeviceIoControl" docs/ tests/ src/ results/ 2>/dev/null | head -n 40
       - name: subir artefacto 
         uses: actions/upload-artifact@v4
         with:
