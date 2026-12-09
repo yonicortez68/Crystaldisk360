@@ -24,7 +24,7 @@ jobs:
         run: |
           cd xsdk
           if [ ! -x ~/xsdk-gcc/bin/powerpc-xsdk-elf-gcc ]; then
-            ./tools/toolchain/build.sh
+           bash ./tools/toolchain/build.sh
           fi
           make -j$(nproc)
           ls -lh build/
