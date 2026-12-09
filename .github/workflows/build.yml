@@ -25,11 +25,8 @@ jobs:
           fi
           make -j$(nproc)
           make samples SAMPLES=hello
-          echo "=== API DISPLAY ==="
-          sed -n '70,110p' include/xsdk/kernel.h
-          sed -n '320,345p' include/xsdk/kernel.h
-          sed -n '445,475p' include/xsdk/kernel.h
-          sed -n '760,800p' include/xsdk/kernel.h
+          echo "=== API DISPLAY ===
+          grep -n "CONTENT_DEVICE\|XamContent\|ContentGet\|device" include/xsdk/kernel.h include/xsdk/xam.h | head -n 40
       - name: subir artefacto 
         uses: actions/upload-artifact@v4
         with:
