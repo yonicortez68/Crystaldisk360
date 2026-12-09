@@ -26,9 +26,10 @@ jobs:
           make -j$(nproc)
           make samples SAMPLES=hello
           echo "=== API DISPLAY ==="
-          sed -n '1,80p' include/xsdk/exfat.h
-          sed -n '1,80p' include/xsdk/system.h
-          grep -n -i "disk\|volume\|free\|storage\|drive" include/xsdk/kernel.h | head -n 40
+          sed -n '70,110p' include/xsdk/kernel.h
+          sed -n '320,345p' include/xsdk/kernel.h
+          sed -n '445,475p' include/xsdk/kernel.h
+          sed -n '760,800p' include/xsdk/kernel.h
       - name: subir artefacto 
         uses: actions/upload-artifact@v4
         with:
