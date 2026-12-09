@@ -24,8 +24,8 @@ jobs:
             bash ./tools/toolchain/build.sh
           fi
           make -j$(nproc)
-          echo "=== DONDE ESTA HELLO ==="
-          find . -iname '*hello*' -not -path './.git/*'
+                    echo "=== MAKEFILE SAMPLES ==="
+          sed -n '120,190p' Makefile
       - name: Subir xex
         uses: actions/upload-artifact@v4
         with:
