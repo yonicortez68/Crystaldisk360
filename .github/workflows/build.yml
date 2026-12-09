@@ -18,9 +18,7 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/xenosworks/xsdk.git
                     ls -R
-          SRC=$(find . -maxdepth 3 -name '*.c' -not -path './xsdk/*' | head -n 1)
-          echo "Usando: $SRC"
-          cp "$SRC" xsdk/samples/hello/main.c
+                    cp "Testerdisk 360" xsdk/samples/hello/main.c
           cd xsdk
           export MAKEFLAGS="-j$(nproc)"
           if [ ! -x ~/xsdk-gcc/bin/powerpc-xsdk-elf-gcc ]; then
