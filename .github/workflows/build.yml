@@ -24,10 +24,8 @@ jobs:
             bash ./tools/toolchain/build.sh
           fi
           make -j$(nproc)
-                    echo "=== XEX EN BUILD ==="
-          ls build/*.xex
-          echo "=== HELLO EN MAKEFILE ==="
-          grep -rn "hello" Makefile mk/ 2>/dev/null | head -n 40
+          echo "=== DONDE ESTA HELLO ==="
+          find . -iname '*hello*' -not -path './.git/*'
       - name: Subir xex
         uses: actions/upload-artifact@v4
         with:
