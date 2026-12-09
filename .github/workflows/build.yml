@@ -24,10 +24,9 @@ jobs:
             bash ./tools/toolchain/build.sh
           fi
           make -j$(nproc)
-                    echo "=== MAKEFILE SAMPLES ==="
-          sed -n '120,190p' Makefile
-      - name: Subir xex
+          make samples SAMPLES=hello
+      - name: subir artefacto 
         uses: actions/upload-artifact@v4
         with:
           name: CrystalDisk360
-          path: CrystalDisk360.xex
+          path: xsdk/build/samples/hello/hello.xex
