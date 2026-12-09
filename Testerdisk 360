@@ -70,72 +70,60 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static NTSTATUS ata_comando(uint32_t object, uint8_t features, uint8_t command, uint8_t *data)
+static NTSTATUS ata_comando(uint32_t object, uint8_t features, uint8_t command, uint8_t head, uint8_t *data)
 {
 	static uint8_t ata[36 + 512];
 	memset(ata, 0, sizeof ata);
 	*(uint16_t *)(ata + 0) = 36;
-	*(uint16_t *)(ata + 2) = 0x0003;
+	*(uint16_t *)(ata + 2) = 0x0002;
 	*(uint32_t *)(ata + 8) = 512;
 	*(uint32_t *)(ata + 12) = 10;
 	*(uint32_t *)(ata + 16) = 36;
 	uint8_t *task = ata + 28;
 	task[0] = features;
 	task[1] = 1;
-	task[2] = 1;
-	task[3] = 0x4F;
-	task[4] = 0xC2;
-	task[5] = 0xA0;
+	if (command == 0xB0) {
+		task[3] = 0x4F;
+		task[4] = 0xC2;
+	}
+	task[5] = head;
 	task[6] = command;
 	uint32_t returned = 0;
 	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
 		0x4D02C, object, ata, sizeof ata, ata, sizeof ata, &returned);
-	xsdk_log_write("CrystalDisk360: ATA cmd %02X feat %02X = 0x%08X returned %u regs %02X %02X %02X %02X %02X %02X %02X %02X",
-		command, features, (unsigned)status, (unsigned)returned,
+	xsdk_log_write("CrystalDisk360: ATA cmd %02X head %02X = 0x%08X returned %u regs %02X %02X %02X %02X %02X %02X %02X %02X",
+		command, head, (unsigned)status, (unsigned)returned,
 		ata[28], ata[29], ata[30], ata[31], ata[32], ata[33], ata[34], ata[35]);
 	memcpy(data, ata + 36, 512);
 	return status;
 }
 
-static void probar_smart(void)
+static NTSTATUS probar_en(const char *path, uint8_t head, uint8_t *data)
 {
 	uint32_t object = 0;
-	NTSTATUS status = abrir("\\Device\\Harddisk0\\Partition0", &object);
-	if (!NT_SUCCESS(status) || !object) {
-		snprintf(linea_smart1, sizeof linea_smart1, "ATA: no abrio disco 0x%08X", (unsigned)status);
-		return;
-	}
-	static uint8_t data[512];
-
-	status = ata_comando(object, 0, 0xEC, data);
-	snprintf(linea_smart1, sizeof linea_smart1, "IDENTIFY: 0x%08X", (unsigned)status);
-	if (NT_SUCCESS(status)) {
-		char modelo[41] = { 0 };
-		for (int i = 0; i < 40; i += 2) {
-			modelo[i] = data[54 + i + 1];
-			modelo[i + 1] = data[54 + i];
-		}
-		snprintf(linea_smart2, sizeof linea_smart2, "Modelo: %s", modelo);
-	}
-
-	status = ata_comando(object, 0xD0, 0xB0, data);
-	snprintf(linea_horas, sizeof linea_horas, "SMART READ: 0x%08X", (unsigned)status);
-	if (NT_SUCCESS(status)) {
-		for (uint32_t i = 0; i < 30; i++) {
-			const uint8_t *attr = data + 2 + i * 12;
-			uint64_t raw = 0;
-			for (int b = 5; b >= 0; b--)
-				raw = raw << 8 | attr[5 + b];
-			if (attr[0] == 9)
-				snprintf(linea_horas, sizeof linea_horas, "Horas encendido: %u", (unsigned)raw);
-			if (attr[0] == 194)
-				snprintf(linea_temp, sizeof linea_temp, "Temperatura: %u C", (unsigned)(raw & 0xFF));
-			if (attr[0])
-				xsdk_log_write("CrystalDisk360: attr %u raw %u", (unsigned)attr[0], (unsigned)raw);
-		}
-	}
+	NTSTATUS status = abrir(path, &object);
+	if (!NT_SUCCESS(status) || !object)
+		return status;
+	status = ata_comando(object, 0, 0xEC, head, data);
 	(void)ObDereferenceObject(object);
+	return status;
 }
+
+static void probar_smart(void)
+{
+	static uint8_t data[512];
+	NTSTATUS a = probar_en("\\Device\\Harddisk0\\Partition0", 0xA0, data);
+	NTSTATUS b = probar_en("\\Device\\Harddisk0\\Partition0", 0xE0, data);
+	NTSTATUS c = probar_en("\\Device\\Harddisk0\\Partition1", 0xA0, data);
+	NTSTATUS d = probar_en("\\Device\\Harddisk0\\DR0", 0xA0, data);
+	snprintf(linea_smart1, sizeof linea_smart1, "ID P0/A0:%03X P0/E0:%03X",
+		(unsigned)(a & 0xFFF), (unsigned)(b & 0xFFF));
+	snprintf(linea_smart2, sizeof linea_smart2, "ID P1/A0:%03X DR0/A0:%03X",
+		(unsigned)(c & 0xFFF), (unsigned)(d & 0xFFF));
+	snprintf(linea_horas, sizeof linea_horas, "185=error disco 010=no existe 000=jalo");
+	snprintf(linea_temp, sizeof linea_temp, " ");
+}
+
 static void run(uint32_t width, uint32_t height)
 {
 	for (;;) {
@@ -172,7 +160,7 @@ int main(void)
 		return 1;
 	uint32_t width = 0;
 	uint32_t height = 0;
-	status = xsdk_present_open(XSDK_DISPLAY_720P, BUFFERS, SWAP_INTERVAL, &width, &height);
+	status = xsdk_present_open(XSDK_DISPLAY_720P, BUFFERS, SWAP_ITERVAL, &width, &height);
 	if (!NT_SUCCESS(status))
 		return 1;
 	status = xsdk_text_open();
