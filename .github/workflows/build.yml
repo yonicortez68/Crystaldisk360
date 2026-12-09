@@ -26,8 +26,9 @@ jobs:
           fi
           make -j$(nproc)
           ls -lh build/
-          cp build/hello.xex build/CrystalDisk360.xex || cp build/*.xex build/CrystalDisk360.xex
-      - name: Subir xex
+             find . -name 'hello.xex' -exec cp {} ../CrystalDisk360.xex \;
+          ls -lh ../CrystalDisk360.xex
+      - name:           path: CrystalDisk360.xex
         uses: actions/upload-artifact@v4
         with:
           name: CrystalDisk360
