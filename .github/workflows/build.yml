@@ -18,17 +18,14 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/xenosworks/xsdk.git
           cd xsdk
-          echo "=== SAMPLES ==="
-          ls samples/
-          echo "=== TEMPLATE FILES ==="
-          ls -la samples/template/
-          cat samples/template/CMakeLists.txt || true
-          echo "=== MAKEFILE ==="
-          cat Makefile || true
-          echo "=== HEADERS ==="
-          find . -path ./tools -prune -o -name "*.h" -print | head -50
-          echo "=== TEXTO Y DIBUJO ==="
-          grep -RniE "draw_text|font|glyph|fill_rect|draw_rect|triangle" --include="*.h" --include="*.c" . | grep -v tools/toolchain | head -100 || true
+          echo "=== AGENTS TEMPLATE ==="
+          cat samples/template/AGENTS.md
+          echo "=== HELLO MAIN ==="
+          cat samples/hello/main.c
+          echo "=== TEXT H ==="
+          cat include/xsdk/text.h
+          echo "=== PRESENT H ==="
+          cat include/xsdk/present.h
       - name: Compilar
         run: |
           cd xsdk
@@ -43,4 +40,3 @@ jobs:
         with:
           name: CrystalDisk360
           path: xsdk/build/*.xex
-    
