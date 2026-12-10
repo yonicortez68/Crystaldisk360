@@ -30,8 +30,6 @@ static char linea_horas[96] = "Horas encendido: --";
 static char linea_temp[64] = "Temperatura: -- C";
 
 static uint8_t *buf;
-static uint8_t *buf_datos;
-static uint32_t buf_datos_fis;
 
 static void leer_disco(void)
 {
@@ -80,62 +78,32 @@ static int hay_datos(const uint8_t *p)
 	return 0;
 }
 
-static void llenar_task(uint8_t *task, uint8_t features, uint8_t command)
+static NTSTATUS intento(uint32_t object, int tipo, uint8_t features, uint8_t command, uint8_t *data)
 {
+	memset(buf, 0, 4096);
+	*(uint16_t *)(buf + 0) = 36;
+	*(uint16_t *)(buf + 2) = (tipo == 2) ? 0x0012 : 0x0002;
+	*(uint32_t *)(buf + 8) = 512;
+	*(uint32_t *)(buf + 12) = 10;
+	*(uint32_t *)(buf + 16) = 36;
+	uint8_t *task = buf + 20;
 	task[0] = features;
 	task[1] = 1;
 	if (command == 0xB0) {
 		task[3] = 0x4F;
 		task[4] = 0xC2;
 	}
-	task[5] = 0xA0;
+	task[5] = (tipo == 1) ? 0xE0 : 0xA0;
 	task[6] = command;
-}
-
-static NTSTATUS intento(uint32_t object, int tipo, uint8_t features, uint8_t command, uint8_t *data)
-{
-	memset(buf, 0, 4096);
-	memset(buf_datos, 0, 4096);
+	if (tipo == 3)
+		memcpy(buf + 28, task, 8);
 	uint32_t returned = 0;
-	NTSTATUS status;
-	if (tipo == 2) {
-		*(uint32_t *)(buf + 0) = 512;
-		llenar_task(buf + 4, features, command);
-		buf[12] = 0;
-		status = IoSynchronousDeviceIoControlRequest(
-			0x7C088, object, buf, 32, buf, 32 + 512, &returned);
-		xsdk_log_write("CrystalDisk360: tipo2 cmd %02X = 0x%08X ret %u",
-			command, (unsigned)status, (unsigned)returned);
-		if (NT_SUCCESS(status) && data)
-			memcpy(data, buf + 32, 512);
-		return status;
-	}
-	*(uint16_t *)(buf + 0) = 36;
-	*(uint16_t *)(buf + 2) = 0x0002;
-	*(uint32_t *)(buf + 8) = 512;
-	*(uint32_t *)(buf + 12) = 10;
-	llenar_task(buf + 28, features, command);
-	if (tipo == 0) {
-		*(uint32_t *)(buf + 16) = buf_datos_fis;
-		status = IoSynchronousDeviceIoControlRequest(
-			0x4D030, object, buf, 36, buf, 36, &returned);
-		if (NT_SUCCESS(status) && data)
-			memcpy(data, buf_datos, 512);
-	} else if (tipo == 1) {
-		*(uint32_t *)(buf + 16) = (uint32_t)buf_datos;
-		status = IoSynchronousDeviceIoControlRequest(
-			0x4D030, object, buf, 36, buf, 36, &returned);
-		if (NT_SUCCESS(status) && data)
-			memcpy(data, buf_datos, 512);
-	} else {
-		*(uint32_t *)(buf + 16) = 36;
-		status = IoSynchronousDeviceIoControlRequest(
-			0x4D02C, object, buf, 36, buf, 36 + 512, &returned);
-		if (NT_SUCCESS(status) && data)
-			memcpy(data, buf + 36, 512);
-	}
+	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
+		0x4D02C, object, buf, 36 + 512, buf, 36 + 512, &returned);
 	xsdk_log_write("CrystalDisk360: tipo%d cmd %02X = 0x%08X ret %u err %02X estado %02X",
 		tipo, command, (unsigned)status, (unsigned)returned, buf[28], buf[34]);
+	if (NT_SUCCESS(status) && data)
+		memcpy(data, buf + 36, 512);
 	return status;
 }
 
@@ -154,12 +122,10 @@ static void probar_smart(void)
 {
 	static uint8_t data[512];
 	buf = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
-	buf_datos = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
-	if (!buf || !buf_datos) {
+	if (!buf) {
 		snprintf(linea_smart1, sizeof linea_smart1, "Sin memoria fisica");
 		return;
 	}
-	buf_datos_fis = MmGetPhysicalAddress(buf_datos);
 	uint32_t object = 0;
 	NTSTATUS status = abrir("\\Device\\Harddisk0\\Partition0", &object);
 	if (!NT_SUCCESS(status) || !object) {
