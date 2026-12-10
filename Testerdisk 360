@@ -70,52 +70,59 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-	static uint16_t swap16(uint16_t v) { return (uint16_t)(v >> 8 | v << 8); }
-static uint32_t swap32(uint32_t v)
+static NTSTATUS scsi_identify(uint32_t object, int puntero, uint8_t *data)
 {
-	return v >> 24 | (v >> 8 & 0xFF00) | (v << 8 & 0xFF0000) | v << 24;
+	static uint8_t buf[44 + 512];
+	memset(buf, 0, sizeof buf);
+	*(uint16_t *)(buf + 0) = 44;
+	buf[6] = 12;
+	buf[8] = 1;
+	*(uint32_t *)(buf + 12) = 512;
+	*(uint32_t *)(buf + 16) = 10;
+	*(uint32_t *)(buf + 20) = puntero ? (uint32_t)(buf + 44) : 44;
+	*(uint32_t *)(buf + 24) = 44;
+	uint8_t *cdb = buf + 28;
+	cdb[0] = 0xA1;
+	cdb[1] = 0x08;
+	cdb[2] = 0x0E;
+	cdb[4] = 1;
+	cdb[8] = 0xA0;
+	cdb[9] = 0xEC;
+	uint32_t returned = 0;
+	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
+		0x4D004, object, buf, sizeof buf, buf, sizeof buf, &returned);
+	xsdk_log_write("CrystalDisk360: SCSI ptr %d = 0x%08X returned %u status %02X",
+		puntero, (unsigned)status, (unsigned)returned, buf[2]);
+	memcpy(data, buf + 44, 512);
+	return status;
 }
 
-static NTSTATUS ata_variante(uint32_t object, int modo, uint8_t *data)
+static NTSTATUS ata_variante2(uint32_t object, int modo, uint8_t *data)
 {
 	static uint8_t ata[36 + 512];
+	static uint8_t salida[36 + 512];
 	memset(ata, 0, sizeof ata);
-	*(uint16_t *)(ata + 0) = 36;
+	memset(salida, 0, sizeof salida);
+	*(uint16_t *)(ata + 0) = modo == 2 ? (uint16_t)sizeof ata : 36;
 	*(uint16_t *)(ata + 2) = 0x0002;
-	if (modo == 3)
-		*(uint16_t *)(ata + 2) = 0x0007;
-	if (modo == 4)
-		ata[4] = 1;
-	if (modo == 5)
-		ata[5] = 1;
 	*(uint32_t *)(ata + 8) = 512;
 	*(uint32_t *)(ata + 12) = 10;
-	*(uint32_t *)(ata + 16) = 36;
+	*(uint32_t *)(ata + 16) = modo == 0 ? (uint32_t)(ata + 36) : 36;
 	uint8_t *task = ata + 28;
 	task[1] = 1;
 	task[5] = 0xA0;
 	task[6] = 0xEC;
-	if (modo == 1 || modo == 2) {
-		*(uint16_t *)(ata + 0) = swap16(36);
-		*(uint16_t *)(ata + 2) = swap16(0x0002);
-		*(uint32_t *)(ata + 8) = swap32(512);
-		*(uint32_t *)(ata + 12) = swap32(10);
-		*(uint32_t *)(ata + 16) = swap32(36);
-	}
-	if (modo == 2) {
-		// Registros en orden inverso
-		memset(task, 0, 8);
-		task[1] = 0xEC;
-		task[2] = 0xA0;
-		task[6] = 1;
-	}
 	uint32_t returned = 0;
-	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
-		0x4D02C, object, ata, sizeof ata, ata, sizeof ata, &returned);
-	xsdk_log_write("CrystalDisk360: variante %d = 0x%08X returned %u regs %02X %02X %02X %02X %02X %02X %02X %02X",
-		modo, (unsigned)status, (unsigned)returned,
-		ata[28], ata[29], ata[30], ata[31], ata[32], ata[33], ata[34], ata[35]);
-	memcpy(data, ata + 36, 512);
+	NTSTATUS status;
+	if (modo == 1)
+		status = IoSynchronousDeviceIoControlRequest(
+			0x4D02C, object, ata, sizeof ata, salida, sizeof salida, &returned);
+	else
+		status = IoSynchronousDeviceIoControlRequest(
+			0x4D02C, object, ata, sizeof ata, ata, sizeof ata, &returned);
+	xsdk_log_write("CrystalDisk360: ATA2 modo %d = 0x%08X returned %u",
+		modo, (unsigned)status, (unsigned)returned);
+	memcpy(data, (modo == 1 ? salida : ata) + 36, 512);
 	return status;
 }
 
@@ -128,17 +135,20 @@ static void probar_smart(void)
 		snprintf(linea_smart1, sizeof linea_smart1, "ATA: no abrio 0x%08X", (unsigned)status);
 		return;
 	}
-	NTSTATUS r[6];
-	for (int i = 0; i < 6; i++)
-		r[i] = ata_variante(object, i, data);
+	NTSTATUS a = scsi_identify(object, 0, data);
+	NTSTATUS b = scsi_identify(object, 1, data);
+	NTSTATUS c = ata_variante2(object, 0, data);
+	NTSTATUS d = ata_variante2(object, 1, data);
+	NTSTATUS e = ata_variante2(object, 2, data);
 	(void)ObDereferenceObject(object);
-	snprintf(linea_smart1, sizeof linea_smart1, "V0:%03X swap:%03X swap+inv:%03X",
-		(unsigned)(r[0] & 0xFFF), (unsigned)(r[1] & 0xFFF), (unsigned)(r[2] & 0xFFF));
-	snprintf(linea_smart2, sizeof linea_smart2, "flags7:%03X path1:%03X target1:%03X",
-		(unsigned)(r[3] & 0xFFF), (unsigned)(r[4] & 0xFFF), (unsigned)(r[5] & 0xFFF));
+	snprintf(linea_smart1, sizeof linea_smart1, "SCSI:%03X SCSIptr:%03X ATAptr:%03X",
+		(unsigned)(a & 0xFFF), (unsigned)(b & 0xFFF), (unsigned)(c & 0xFFF));
+	snprintf(linea_smart2, sizeof linea_smart2, "ATAsep:%03X ATAlen548:%03X",
+		(unsigned)(d & 0xFFF), (unsigned)(e & 0xFFF));
 	snprintf(linea_horas, sizeof linea_horas, "185=error 010=no existe 000=jalo");
 	snprintf(linea_temp, sizeof linea_temp, " ");
 }
+
 static void run(uint32_t width, uint32_t height)
 {
 	for (;;) {
