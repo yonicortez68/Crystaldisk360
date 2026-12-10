@@ -39,6 +39,8 @@ static uint32_t colores[14];
 static int escalas[14];
 static int total_lineas;
 static int escala = 2;
+static uint64_t disco_total;
+static uint64_t disco_libre;
 
 static uint64_t ahora(void)
 {
@@ -126,7 +128,15 @@ static void borrar_temporales(int archivos)
 	}
 }
 
-static void veredicto(unsigned seq, uint32_t peor, uint32_t lentas, unsigned peor_tramo)
+static void leer_espacio(void)
+{
+	uint64_t libre_usuario = 0;
+	disco_total = 0;
+	disco_libre = 0;
+	GetDiskFreeSpaceExA("Hdd:\\", &libre_usuario, &disco_total, &disco_libre);
+}
+
+static int veredicto(unsigned seq, uint32_t peor_ms, uint32_t lentas, unsigned peor_tramo)
 {
 	int vida = 100;
 	if (seq < 35)
@@ -134,8 +144,8 @@ static void veredicto(unsigned seq, uint32_t peor, uint32_t lentas, unsigned peo
 	if (peor_tramo < 30)
 		vida -= (int)(30 - peor_tramo);
 	vida -= (int)lentas * 2;
-	if (peor > 100)
-		vida -= (int)(peor - 100) / 20;
+	if (peor_ms > 100)
+		vida -= (int)(peor_ms - 100) / 20;
 	if (vida < 0)
 		vida = 0;
 	if (vida > 100)
@@ -156,12 +166,36 @@ static void veredicto(unsigned seq, uint32_t peor, uint32_t lentas, unsigned peo
 	agregar_nota("(excluyendo horas de uso)");
 	snprintf(linea, sizeof linea, "Veredicto: %s", texto);
 	agregar(color, linea);
+	return vida;
+}
+
+static void guardar_resultado(const char *nombre, unsigned escritura, unsigned seq,
+	unsigned peor_tramo, uint32_t aleatorio_us, uint32_t peor_ms, uint32_t lentas, int vida)
+{
+	FILE *f = fopen("Hdd:\\CrystalDisk360_resultados.txt", "a");
+	if (!f)
+		return;
+	fprintf(f, "%s | Escritura %u MB/s | Lectura %u MB/s | Peor tramo %u MB/s | "
+		"Aleatorio %u.%u ms | Peor %u ms | Lentas %u | Vida %d%%\r\n",
+		nombre, escritura, seq, peor_tramo,
+		(unsigned)(aleatorio_us / 1000), (unsigned)(aleatorio_us % 1000 / 100),
+		(unsigned)peor_ms, (unsigned)lentas, vida);
+	fclose(f);
 }
 
 static void prueba(const char *nombre, int bloques, int aleatorias)
 {
 	escala = 2;
 	total_lineas = 0;
+	leer_espacio();
+	if (disco_libre && disco_libre < (uint64_t)(bloques + 100) * 1024 * 1024) {
+		agregar(C_ROJO, "Espacio libre insuficiente");
+		char linea[96];
+		snprintf(linea, sizeof linea, "Libre: %u MB",
+			(unsigned)(disco_libre >> 20));
+		agregar(C_TEXTO, linea);
+		return;
+	}
 	int archivos = bloques / (int)POR_ARCHIVO;
 	for (int i = 0; i < (int)BLOQUE; i++)
 		buf[i] = (uint8_t)(i * 31);
@@ -191,8 +225,8 @@ static void prueba(const char *nombre, int bloques, int aleatorias)
 	}
 	char linea[96];
 	uint32_t ms_escritura = ms_entre(t0, ahora());
-	snprintf(linea, sizeof linea, "Escritura: %u MB/s",
-		ms_escritura ? (unsigned)(bloques * 1000 / (int)ms_escritura) : 0);
+	unsigned escritura = ms_escritura ? (unsigned)(bloques * 1000 / (int)ms_escritura) : 0;
+	snprintf(linea, sizeof linea, "Escritura: %u MB/s", escritura);
 	agregar(C_TEXTO, linea);
 
 	unsigned peor_tramo = 9999;
@@ -243,44 +277,58 @@ static void prueba(const char *nombre, int bloques, int aleatorias)
 		peor_tramo = seq;
 	}
 
-	uint32_t peor = 0;
+	FILE *abiertos[16];
+	for (int a = 0; a < archivos; a++) {
+		char ruta[64];
+		nombre_archivo(ruta, a);
+		abiertos[a] = fopen(ruta, "rb");
+	}
+	uint32_t peor_us = 0;
 	uint32_t lentas = 0;
-	uint64_t total = 0;
+	uint64_t total_us = 0;
+	int hechas = 0;
 	srand(12345);
 	for (int i = 0; i < aleatorias; i++) {
-		char ruta[64];
-		nombre_archivo(ruta, rand() % archivos);
-		FILE *f = fopen(ruta, "rb");
+		FILE *f = abiertos[rand() % archivos];
 		if (!f)
 			continue;
 		long pos = (long)(rand() % ((int)POR_ARCHIVO * 1024 - 4)) * 1024;
 		fseek(f, pos, SEEK_SET);
 		uint64_t ti = ahora();
 		fread(buf, 1, 4096, f);
-		uint32_t ms = ms_entre(ti, ahora());
-		fclose(f);
-		total += ms;
-		if (ms > peor)
-			peor = ms;
-		if (ms > 50)
+		uint32_t us = (uint32_t)((ahora() - ti) / 50);
+		total_us += us;
+		hechas++;
+		if (us > peor_us)
+			peor_us = us;
+		if (us > 50000)
 			lentas++;
 		if (i % 50 == 0) {
 			dibujar(nombre, "Aleatorio", i * 100 / aleatorias);
 			if (cancelado()) {
+				for (int a = 0; a < archivos; a++)
+					if (abiertos[a])
+						fclose(abiertos[a]);
 				borrar_temporales(archivos);
 				agregar(C_AMARILLO, "Cancelado");
 				return;
 			}
 		}
 	}
+	for (int a = 0; a < archivos; a++)
+		if (abiertos[a])
+			fclose(abiertos[a]);
 	borrar_temporales(archivos);
-	snprintf(linea, sizeof linea, "Aleatorio: %u ms",
-		(unsigned)(total / (uint64_t)aleatorias));
+	uint32_t promedio_us = hechas ? (uint32_t)(total_us / (uint64_t)hechas) : 0;
+	snprintf(linea, sizeof linea, "Aleatorio: %u.%u ms",
+		(unsigned)(promedio_us / 1000), (unsigned)(promedio_us % 1000 / 100));
 	agregar(C_TEXTO, linea);
 	snprintf(linea, sizeof linea, "Peor: %u ms Lentas: %u",
-		(unsigned)peor, (unsigned)lentas);
+		(unsigned)(peor_us / 1000), (unsigned)lentas);
 	agregar(lentas > 0 ? C_AMARILLO : C_TEXTO, linea);
-	veredicto(seq, peor, lentas, peor_tramo);
+	int vida = veredicto(seq, peor_us / 1000, lentas, peor_tramo);
+	guardar_resultado(nombre, escritura, seq, peor_tramo, promedio_us,
+		peor_us / 1000, lentas, vida);
 }
 
 static uint64_t bytes_leidos;
@@ -356,8 +404,10 @@ static void solo_lectura(void)
 	agregar(C_TEXTO, linea);
 	if (parar)
 		agregar(C_AMARILLO, "Cancelado");
-	else
-		veredicto(seq, 0, 0, seq);
+	else {
+		int vida = veredicto(seq, 0, 0, seq);
+		guardar_resultado("Solo lectura", 0, seq, seq, 0, 0, 0, vida);
+	}
 }
 
 static void esperar_soltar(uint32_t boton)
@@ -368,9 +418,20 @@ static void esperar_soltar(uint32_t boton)
 
 static void menu(void)
 {
+	leer_espacio();
 	for (;;) {
 		escala = 1;
 		total_lineas = 0;
+		if (disco_total) {
+			char linea[96];
+			unsigned total_gb10 = (unsigned)(disco_total * 10 / 1000000000ULL);
+			unsigned libre_gb10 = (unsigned)(disco_libre * 10 / 1000000000ULL);
+			unsigned uso = (unsigned)((disco_total - disco_libre) * 100 / disco_total);
+			snprintf(linea, sizeof linea, "Disco: %u.%u GB  Libre: %u.%u GB  Uso: %u%%",
+				total_gb10 / 10, total_gb10 % 10,
+				libre_gb10 / 10, libre_gb10 % 10, uso);
+			agregar(C_NOTA, linea);
+		}
 		agregar(C_VERDE, "A  Rapida     256 MB  15 seg");
 		agregar(C_GRIS, "   veredicto general");
 		agregar(C_AMARILLO, "Y  Completa   1 GB    1 min");
@@ -405,6 +466,7 @@ static void menu(void)
 				break;
 		}
 		esperar_soltar(INPUT_GAMEPAD_A);
+		leer_espacio();
 	}
 }
 
