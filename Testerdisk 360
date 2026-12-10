@@ -31,7 +31,18 @@ static char linea_temp[64] = "Temperatura: -- C";
 
 static uint8_t *buf;
 static uint8_t *buf_datos;
-static int tamano_bueno = -1;
+static int variante_buena = -1;
+
+static uint32_t puntero_variante(int variante)
+{
+	uint32_t fisica = MmGetPhysicalAddress(buf_datos);
+	switch (variante) {
+	case 0: return fisica;
+	case 1: return fisica | 0x80000000;
+	case 2: return fisica | 0xA0000000;
+	default: return (uint32_t)buf_datos;
+	}
+}
 
 static void leer_disco(void)
 {
@@ -72,16 +83,16 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static NTSTATUS ata(uint32_t object, int tamano, uint8_t features, uint8_t command, uint8_t *data)
+static NTSTATUS ata(uint32_t object, int variante, uint8_t features, uint8_t command, uint8_t *data)
 {
-	memset(buf, 0, 64);
+	memset(buf, 0, 36);
 	memset(buf_datos, 0, 512);
-	*(uint16_t *)(buf + 0) = (uint16_t)tamano;
+	*(uint16_t *)(buf + 0) = 36;
 	*(uint16_t *)(buf + 2) = 0x0002;
 	*(uint32_t *)(buf + 8) = 512;
 	*(uint32_t *)(buf + 12) = 10;
-	*(uint32_t *)(buf + 16) = (uint32_t)buf_datos;
-	uint8_t *task = buf + tamano - 8;
+	*(uint32_t *)(buf + 16) = puntero_variante(variante);
+	uint8_t *task = buf + 28;
 	task[0] = features;
 	task[1] = 1;
 	if (command == 0xB0) {
@@ -92,9 +103,9 @@ static NTSTATUS ata(uint32_t object, int tamano, uint8_t features, uint8_t comma
 	task[6] = command;
 	uint32_t returned = 0;
 	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
-		0x4D02C, object, buf, (uint32_t)tamano, buf, (uint32_t)tamano, &returned);
-	xsdk_log_write("CrystalDisk360: ATA cmd %02X tam %d = 0x%08X ret %u",
-		command, tamano, (unsigned)status, (unsigned)returned);
+		0x4D02C, object, buf, 36, buf, 36, &returned);
+	xsdk_log_write("CrystalDisk360: ATA cmd %02X var %d ptr %08X = 0x%08X ret %u",
+		command, variante, (unsigned)puntero_variante(variante), (unsigned)status, (unsigned)returned);
 	if (NT_SUCCESS(status) && data)
 		memcpy(data, buf_datos, 512);
 	return status;
@@ -134,19 +145,19 @@ static void probar_smart(void)
 		snprintf(linea_smart1, sizeof linea_smart1, "ATA: no abrio 0x%08X", (unsigned)status);
 		return;
 	}
-	static const int tamanos[] = { 36, 40, 48, 32, 44 };
-	char resumen[96] = "tamanos:";
-	for (int i = 0; i < 5; i++) {
-		status = ata(object, tamanos[i], 0, 0xEC, data);
+	char resumen[96] = "vars:";
+	for (int v = 0; v < 4; v++) {
+		status = ata(object, v, 0, 0xEC, data);
 		snprintf(resumen + strlen(resumen), sizeof resumen - strlen(resumen),
-			" %d:%03X/%d", tamanos[i], (unsigned)(status & 0xFFF), datos_presentes());
+			" %d:%03X/%d", v, (unsigned)(status & 0xFFF), datos_presentes());
 		if (NT_SUCCESS(status) && datos_presentes()) {
-			tamano_bueno = tamanos[i];
+			variante_buena = v;
 			break;
 		}
 	}
-	if (tamano_bueno < 0) {
-		snprintf(linea_smart1, sizeof linea_smart1, "Ningun tamano dio datos");
+	if (variante_buena < 0) {
+		snprintf(linea_smart1, sizeof linea_smart1, "Sin datos virt %08X fis %08X",
+			(unsigned)(uint32_t)buf_datos, (unsigned)MmGetPhysicalAddress(buf_datos));
 		snprintf(linea_smart2, sizeof linea_smart2, "%s", resumen);
 		(void)ObDereferenceObject(object);
 		return;
@@ -157,9 +168,9 @@ static void probar_smart(void)
 	texto_identify(data, 54, 40, modelo);
 	texto_identify(data, 20, 20, serie);
 	snprintf(linea_smart1, sizeof linea_smart1, "Modelo: %s", modelo);
-	snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s (tam %d)", serie, tamano_bueno);
+	snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s (var %d)", serie, variante_buena);
 
-	status = ata(object, tamano_bueno, 0xD0, 0xB0, data);
+	status = ata(object, variante_buena, 0xD0, 0xB0, data);
 	(void)ObDereferenceObject(object);
 	if (!NT_SUCCESS(status)) {
 		snprintf(linea_horas, sizeof linea_horas, "SMART READ: 0x%08X", (unsigned)status);
