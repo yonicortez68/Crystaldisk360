@@ -18,16 +18,14 @@ enum {
 	CONTENT_SAVED_GAME = 1,
 	DEVICE_TYPE_HDD = 1,
 	MAX_DEVICES = 8,
-	IOCTL_SMART_GET_VERSION = 0x74080,
-	IOCTL_SMART_RCV_DRIVE_DATA = 0x7C088,
 };
 
 static char linea_nombre[64] = "Disco: buscando...";
 static char linea_total[64] = "Capacidad: --";
 static char linea_libre[64] = "Libre: --";
 static char linea_uso[64] = "Uso: --";
-static char linea_smart1[64] = "SMART version: --";
-static char linea_smart2[64] = "SMART datos: --";
+static char linea_smart1[64] = "Modelo: --";
+static char linea_smart2[64] = "Serie: --";
 static char linea_horas[64] = "Horas encendido: --";
 static char linea_temp[64] = "Temperatura: -- C";
 
@@ -70,60 +68,44 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static NTSTATUS scsi_identify(uint32_t object, int puntero, uint8_t *data)
+static NTSTATUS ata_comando(uint32_t object, uint8_t features, uint8_t command, uint8_t *data)
 {
-	static uint8_t buf[44 + 512];
-	memset(buf, 0, sizeof buf);
-	*(uint16_t *)(buf + 0) = 44;
-	buf[6] = 12;
-	buf[8] = 1;
-	*(uint32_t *)(buf + 12) = 512;
-	*(uint32_t *)(buf + 16) = 10;
-	*(uint32_t *)(buf + 20) = puntero ? (uint32_t)(buf + 44) : 44;
-	*(uint32_t *)(buf + 24) = 44;
-	uint8_t *cdb = buf + 28;
-	cdb[0] = 0xA1;
-	cdb[1] = 0x08;
-	cdb[2] = 0x0E;
-	cdb[4] = 1;
-	cdb[8] = 0xA0;
-	cdb[9] = 0xEC;
+	static uint8_t entrada[36 + 512];
+	static uint8_t salida[36 + 512];
+	memset(entrada, 0, sizeof entrada);
+	memset(salida, 0, sizeof salida);
+	*(uint16_t *)(entrada + 0) = 36;
+	*(uint16_t *)(entrada + 2) = 0x0002;
+	*(uint32_t *)(entrada + 8) = 512;
+	*(uint32_t *)(entrada + 12) = 10;
+	*(uint32_t *)(entrada + 16) = 36;
+	uint8_t *task = entrada + 28;
+	task[0] = features;
+	task[1] = 1;
+	if (command == 0xB0) {
+		task[3] = 0x4F;
+		task[4] = 0xC2;
+	}
+	task[5] = 0xA0;
+	task[6] = command;
 	uint32_t returned = 0;
 	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
-		0x4D004, object, buf, sizeof buf, buf, sizeof buf, &returned);
-	xsdk_log_write("CrystalDisk360: SCSI ptr %d = 0x%08X returned %u status %02X",
-		puntero, (unsigned)status, (unsigned)returned, buf[2]);
-	memcpy(data, buf + 44, 512);
+		0x4D02C, object, entrada, sizeof entrada, salida, sizeof salida, &returned);
+	xsdk_log_write("CrystalDisk360: ATA cmd %02X feat %02X = 0x%08X returned %u",
+		command, features, (unsigned)status, (unsigned)returned);
+	memcpy(data, salida + 36, 512);
 	return status;
 }
 
-static NTSTATUS ata_variante2(uint32_t object, int modo, uint8_t *data)
+static void texto_identify(const uint8_t *data, uint32_t offset, uint32_t largo, char *destino)
 {
-	static uint8_t ata[36 + 512];
-	static uint8_t salida[36 + 512];
-	memset(ata, 0, sizeof ata);
-	memset(salida, 0, sizeof salida);
-	*(uint16_t *)(ata + 0) = modo == 2 ? (uint16_t)sizeof ata : 36;
-	*(uint16_t *)(ata + 2) = 0x0002;
-	*(uint32_t *)(ata + 8) = 512;
-	*(uint32_t *)(ata + 12) = 10;
-	*(uint32_t *)(ata + 16) = modo == 0 ? (uint32_t)(ata + 36) : 36;
-	uint8_t *task = ata + 28;
-	task[1] = 1;
-	task[5] = 0xA0;
-	task[6] = 0xEC;
-	uint32_t returned = 0;
-	NTSTATUS status;
-	if (modo == 1)
-		status = IoSynchronousDeviceIoControlRequest(
-			0x4D02C, object, ata, sizeof ata, salida, sizeof salida, &returned);
-	else
-		status = IoSynchronousDeviceIoControlRequest(
-			0x4D02C, object, ata, sizeof ata, ata, sizeof ata, &returned);
-	xsdk_log_write("CrystalDisk360: ATA2 modo %d = 0x%08X returned %u",
-		modo, (unsigned)status, (unsigned)returned);
-	memcpy(data, (modo == 1 ? salida : ata) + 36, 512);
-	return status;
+	for (uint32_t i = 0; i < largo; i += 2) {
+		destino[i] = (char)data[offset + i + 1];
+		destino[i + 1] = (char)data[offset + i];
+	}
+	destino[largo] = 0;
+	while (largo && destino[largo - 1] == ' ')
+		destino[--largo] = 0;
 }
 
 static void probar_smart(void)
@@ -135,18 +117,50 @@ static void probar_smart(void)
 		snprintf(linea_smart1, sizeof linea_smart1, "ATA: no abrio 0x%08X", (unsigned)status);
 		return;
 	}
-	NTSTATUS a = scsi_identify(object, 0, data);
-	NTSTATUS b = scsi_identify(object, 1, data);
-	NTSTATUS c = ata_variante2(object, 0, data);
-	NTSTATUS d = ata_variante2(object, 1, data);
-	NTSTATUS e = ata_variante2(object, 2, data);
+
+	status = ata_comando(object, 0, 0xEC, data);
+	if (NT_SUCCESS(status)) {
+		char modelo[41] = { 0 };
+		char serie[21] = { 0 };
+		texto_identify(data, 54, 40, modelo);
+		texto_identify(data, 20, 20, serie);
+		snprintf(linea_smart1, sizeof linea_smart1, "Modelo: %s", modelo);
+		snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s", serie);
+	} else {
+		snprintf(linea_smart1, sizeof linea_smart1, "IDENTIFY: 0x%08X", (unsigned)status);
+	}
+
+	status = ata_comando(object, 0xD0, 0xB0, data);
 	(void)ObDereferenceObject(object);
-	snprintf(linea_smart1, sizeof linea_smart1, "SCSI:%03X SCSIptr:%03X ATAptr:%03X",
-		(unsigned)(a & 0xFFF), (unsigned)(b & 0xFFF), (unsigned)(c & 0xFFF));
-	snprintf(linea_smart2, sizeof linea_smart2, "ATAsep:%03X ATAlen548:%03X",
-		(unsigned)(d & 0xFFF), (unsigned)(e & 0xFFF));
-	snprintf(linea_horas, sizeof linea_horas, "185=error 010=no existe 000=jalo");
-	snprintf(linea_temp, sizeof linea_temp, " ");
+	if (!NT_SUCCESS(status)) {
+		snprintf(linea_horas, sizeof linea_horas, "SMART READ: 0x%08X", (unsigned)status);
+		return;
+	}
+	uint32_t reasignados = 0;
+	uint32_t pendientes = 0;
+	for (uint32_t i = 0; i < 30; i++) {
+		const uint8_t *attr = data + 2 + i * 12;
+		uint64_t raw = 0;
+		for (int b = 5; b >= 0; b--)
+			raw = raw << 8 | attr[5 + b];
+		if (!attr[0])
+			continue;
+		xsdk_log_write("CrystalDisk360: attr %u valor %u raw %u",
+			(unsigned)attr[0], (unsigned)attr[3], (unsigned)raw);
+		if (attr[0] == 9)
+			snprintf(linea_horas, sizeof linea_horas, "Horas encendido: %u", (unsigned)raw);
+		if (attr[0] == 194)
+			snprintf(linea_temp, sizeof linea_temp, "Temperatura: %u C", (unsigned)(raw & 0xFF));
+		if (attr[0] == 5)
+			reasignados = (uint32_t)raw;
+		if (attr[0] == 197)
+			pendientes = (uint32_t)raw;
+	}
+	xsdk_log_write("CrystalDisk360: reasignados %u pendientes %u",
+		(unsigned)reasignados, (unsigned)pendientes);
+	if (reasignados || pendientes)
+		snprintf(linea_temp + strlen(linea_temp), sizeof linea_temp - strlen(linea_temp),
+			"  Sectores malos: %u/%u", (unsigned)reasignados, (unsigned)pendientes);
 }
 
 static void run(uint32_t width, uint32_t height)
