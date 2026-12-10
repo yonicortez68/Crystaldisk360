@@ -24,14 +24,14 @@ static char linea_nombre[64] = "Disco: buscando...";
 static char linea_total[64] = "Capacidad: --";
 static char linea_libre[64] = "Libre: --";
 static char linea_uso[64] = "Uso: --";
-static char linea_smart1[80] = "Modelo: --";
-static char linea_smart2[80] = "Serie: --";
+static char linea_smart1[96] = "Modelo: --";
+static char linea_smart2[96] = "Serie: --";
 static char linea_horas[64] = "Horas encendido: --";
 static char linea_temp[64] = "Temperatura: -- C";
 
-static uint8_t *buf_entrada;
-static uint8_t *buf_salida;
-static int combo_bueno = -1;
+static uint8_t *buf;
+static uint32_t objeto_bueno;
+static uint32_t ioctl_bueno;
 
 static void leer_disco(void)
 {
@@ -72,19 +72,15 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-// combo: bit0 junto, bit1 entrada corta (36), bit2 flags 3
-static NTSTATUS ata_combo(uint32_t object, int combo, uint8_t features, uint8_t command, uint8_t *data)
+static NTSTATUS ata(uint32_t object, uint32_t ioctl, uint8_t features, uint8_t command, uint8_t *data)
 {
-	uint8_t *salida = combo & 1 ? buf_entrada : buf_salida;
-	memset(buf_entrada, 0, 36 + 512);
-	if (!(combo & 1))
-		memset(buf_salida, 0, 36 + 512);
-	*(uint16_t *)(buf_entrada + 0) = 36;
-	*(uint16_t *)(buf_entrada + 2) = combo & 4 ? 0x0003 : 0x0002;
-	*(uint32_t *)(buf_entrada + 8) = 512;
-	*(uint32_t *)(buf_entrada + 12) = 10;
-	*(uint32_t *)(buf_entrada + 16) = 36;
-	uint8_t *task = buf_entrada + 28;
+	memset(buf, 0, 36 + 512);
+	*(uint16_t *)(buf + 0) = 36;
+	*(uint16_t *)(buf + 2) = 0x0002;
+	*(uint32_t *)(buf + 8) = 512;
+	*(uint32_t *)(buf + 12) = 10;
+	*(uint32_t *)(buf + 16) = 36;
+	uint8_t *task = buf + 28;
 	task[0] = features;
 	task[1] = 1;
 	if (command == 0xB0) {
@@ -94,13 +90,12 @@ static NTSTATUS ata_combo(uint32_t object, int combo, uint8_t features, uint8_t 
 	task[5] = 0xA0;
 	task[6] = command;
 	uint32_t returned = 0;
-	uint32_t entrada_len = combo & 2 ? 36 : 36 + 512;
 	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
-		0x4D02C, object, buf_entrada, entrada_len, salida, 36 + 512, &returned);
-	xsdk_log_write("CrystalDisk360: ATA cmd %02X combo %d = 0x%08X returned %u",
-		command, combo, (unsigned)status, (unsigned)returned);
+		ioctl, object, buf, 36 + 512, buf, 36 + 512, &returned);
+	xsdk_log_write("CrystalDisk360: ATA cmd %02X ioctl %05X = 0x%08X returned %u",
+		command, (unsigned)ioctl, (unsigned)status, (unsigned)returned);
 	if (NT_SUCCESS(status))
-		memcpy(data, salida + 36, 512);
+		memcpy(data, buf + 36, 512);
 	return status;
 }
 
@@ -118,33 +113,43 @@ static void texto_identify(const uint8_t *data, uint32_t offset, uint32_t largo,
 static void probar_smart(void)
 {
 	static uint8_t data[512];
-	buf_entrada = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
-	buf_salida = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
-	if (!buf_entrada || !buf_salida) {
+	buf = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
+	if (!buf) {
 		snprintf(linea_smart1, sizeof linea_smart1, "Sin memoria fisica");
 		return;
 	}
-	uint32_t object = 0;
-	NTSTATUS status = abrir("\\Device\\Harddisk0\\Partition0", &object);
-	if (!NT_SUCCESS(status) || !object) {
-		snprintf(linea_smart1, sizeof linea_smart1, "ATA: no abrio 0x%08X", (unsigned)status);
-		return;
-	}
-
-	char resumen[80] = "combos:";
-	for (int combo = 0; combo < 8; combo++) {
-		status = ata_combo(object, combo, 0, 0xEC, data);
-		snprintf(resumen + strlen(resumen), sizeof resumen - strlen(resumen),
-			" %d:%03X", combo, (unsigned)(status & 0xFFF));
-		if (NT_SUCCESS(status)) {
-			combo_bueno = combo;
-			break;
+	static const char *rutas[] = {
+		"\\Device\\Harddisk0\\Partition0",
+		"\\Device\\Harddisk0",
+		"\\Device\\Harddisk0\\Partition1",
+		"\\Device\\Harddisk1\\Partition0",
+	};
+	static const uint32_t ioctls[] = { 0x4D02C, 0x4D028, 0x4D030 };
+	char resumen[96] = "";
+	for (uint32_t r = 0; r < 4 && !objeto_bueno; r++) {
+		uint32_t object = 0;
+		NTSTATUS status = abrir(rutas[r], &object);
+		if (!NT_SUCCESS(status) || !object) {
+			snprintf(resumen + strlen(resumen), sizeof resumen - strlen(resumen),
+				" r%u:abre%03X", (unsigned)r, (unsigned)(status & 0xFFF));
+			continue;
 		}
+		for (uint32_t i = 0; i < 3; i++) {
+			status = ata(object, ioctls[i], 0, 0xEC, data);
+			snprintf(resumen + strlen(resumen), sizeof resumen - strlen(resumen),
+				" r%ui%u:%03X", (unsigned)r, (unsigned)i, (unsigned)(status & 0xFFF));
+			if (NT_SUCCESS(status)) {
+				objeto_bueno = object;
+				ioctl_bueno = ioctls[i];
+				break;
+			}
+		}
+		if (!objeto_bueno)
+			(void)ObDereferenceObject(object);
 	}
-	if (combo_bueno < 0) {
+	if (!objeto_bueno) {
 		snprintf(linea_smart1, sizeof linea_smart1, "IDENTIFY no jalo");
 		snprintf(linea_smart2, sizeof linea_smart2, "%s", resumen);
-		(void)ObDereferenceObject(object);
 		return;
 	}
 
@@ -153,10 +158,10 @@ static void probar_smart(void)
 	texto_identify(data, 54, 40, modelo);
 	texto_identify(data, 20, 20, serie);
 	snprintf(linea_smart1, sizeof linea_smart1, "Modelo: %s", modelo);
-	snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s (combo %d)", serie, combo_bueno);
+	snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s ioctl %05X", serie, (unsigned)ioctl_bueno);
 
-	status = ata_combo(object, combo_bueno, 0xD0, 0xB0, data);
-	(void)ObDereferenceObject(object);
+	NTSTATUS status = ata(objeto_bueno, ioctl_bueno, 0xD0, 0xB0, data);
+	(void)ObDereferenceObject(objeto_bueno);
 	if (!NT_SUCCESS(status)) {
 		snprintf(linea_horas, sizeof linea_horas, "SMART READ: 0x%08X", (unsigned)status);
 		return;
