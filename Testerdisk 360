@@ -128,6 +128,9 @@ static void borrar_temporales(int archivos)
 	}
 }
 
+int GetDiskFreeSpaceExA(const char *ruta, uint64_t *libre_usuario,
+	uint64_t *total, uint64_t *libre);
+
 static void leer_espacio(void)
 {
 	uint64_t libre_usuario = 0;
