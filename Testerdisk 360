@@ -72,58 +72,75 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 
 static NTSTATUS ata_comando(uint32_t object, uint8_t features, uint8_t command, uint8_t head, uint8_t *data)
 {
+	static uint16_t swap16(uint16_t v) { return (uint16_t)(v >> 8 | v << 8); }
+static uint32_t swap32(uint32_t v)
+{
+	return v >> 24 | (v >> 8 & 0xFF00) | (v << 8 & 0xFF0000) | v << 24;
+}
+
+static NTSTATUS ata_variante(uint32_t object, int modo, uint8_t *data)
+{
 	static uint8_t ata[36 + 512];
 	memset(ata, 0, sizeof ata);
 	*(uint16_t *)(ata + 0) = 36;
 	*(uint16_t *)(ata + 2) = 0x0002;
+	if (modo == 3)
+		*(uint16_t *)(ata + 2) = 0x0007;
+	if (modo == 4)
+		ata[4] = 1;
+	if (modo == 5)
+		ata[5] = 1;
 	*(uint32_t *)(ata + 8) = 512;
 	*(uint32_t *)(ata + 12) = 10;
 	*(uint32_t *)(ata + 16) = 36;
 	uint8_t *task = ata + 28;
-	task[0] = features;
 	task[1] = 1;
-	if (command == 0xB0) {
-		task[3] = 0x4F;
-		task[4] = 0xC2;
+	task[5] = 0xA0;
+	task[6] = 0xEC;
+	if (modo == 1 || modo == 2) {
+		*(uint16_t *)(ata + 0) = swap16(36);
+		*(uint16_t *)(ata + 2) = swap16(0x0002);
+		*(uint32_t *)(ata + 8) = swap32(512);
+		*(uint32_t *)(ata + 12) = swap32(10);
+		*(uint32_t *)(ata + 16) = swap32(36);
 	}
-	task[5] = head;
-	task[6] = command;
+	if (modo == 2) {
+		// Registros en orden inverso
+		memset(task, 0, 8);
+		task[1] = 0xEC;
+		task[2] = 0xA0;
+		task[6] = 1;
+	}
 	uint32_t returned = 0;
 	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
 		0x4D02C, object, ata, sizeof ata, ata, sizeof ata, &returned);
-	xsdk_log_write("CrystalDisk360: ATA cmd %02X head %02X = 0x%08X returned %u regs %02X %02X %02X %02X %02X %02X %02X %02X",
-		command, head, (unsigned)status, (unsigned)returned,
+	xsdk_log_write("CrystalDisk360: variante %d = 0x%08X returned %u regs %02X %02X %02X %02X %02X %02X %02X %02X",
+		modo, (unsigned)status, (unsigned)returned,
 		ata[28], ata[29], ata[30], ata[31], ata[32], ata[33], ata[34], ata[35]);
 	memcpy(data, ata + 36, 512);
-	return status;
-}
-
-static NTSTATUS probar_en(const char *path, uint8_t head, uint8_t *data)
-{
-	uint32_t object = 0;
-	NTSTATUS status = abrir(path, &object);
-	if (!NT_SUCCESS(status) || !object)
-		return status;
-	status = ata_comando(object, 0, 0xEC, head, data);
-	(void)ObDereferenceObject(object);
 	return status;
 }
 
 static void probar_smart(void)
 {
 	static uint8_t data[512];
-	NTSTATUS a = probar_en("\\Device\\Harddisk0\\Partition0", 0xA0, data);
-	NTSTATUS b = probar_en("\\Device\\Harddisk0\\Partition0", 0xE0, data);
-	NTSTATUS c = probar_en("\\Device\\Harddisk0\\Partition1", 0xA0, data);
-	NTSTATUS d = probar_en("\\Device\\Harddisk0\\DR0", 0xA0, data);
-	snprintf(linea_smart1, sizeof linea_smart1, "ID P0/A0:%03X P0/E0:%03X",
-		(unsigned)(a & 0xFFF), (unsigned)(b & 0xFFF));
-	snprintf(linea_smart2, sizeof linea_smart2, "ID P1/A0:%03X DR0/A0:%03X",
-		(unsigned)(c & 0xFFF), (unsigned)(d & 0xFFF));
-	snprintf(linea_horas, sizeof linea_horas, "185=error disco 010=no existe 000=jalo");
+	uint32_t object = 0;
+	NTSTATUS status = abrir("\\Device\\Harddisk0\\Partition0", &object);
+	if (!NT_SUCCESS(status) || !object) {
+		snprintf(linea_smart1, sizeof linea_smart1, "ATA: no abrio 0x%08X", (unsigned)status);
+		return;
+	}
+	NTSTATUS r[6];
+	for (int i = 0; i < 6; i++)
+		r[i] = ata_variante(object, i, data);
+	(void)ObDereferenceObject(object);
+	snprintf(linea_smart1, sizeof linea_smart1, "V0:%03X swap:%03X swap+inv:%03X",
+		(unsigned)(r[0] & 0xFFF), (unsigned)(r[1] & 0xFFF), (unsigned)(r[2] & 0xFFF));
+	snprintf(linea_smart2, sizeof linea_smart2, "flags7:%03X path1:%03X target1:%03X",
+		(unsigned)(r[3] & 0xFFF), (unsigned)(r[4] & 0xFFF), (unsigned)(r[5] & 0xFFF));
+	snprintf(linea_horas, sizeof linea_horas, "185=error 010=no existe 000=jalo");
 	snprintf(linea_temp, sizeof linea_temp, " ");
 }
-
 static void run(uint32_t width, uint32_t height)
 {
 	for (;;) {
