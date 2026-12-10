@@ -25,8 +25,8 @@ jobs:
           fi
           make -j$(nproc)
           make samples SAMPLES=hello
-          echo "=== API DISPLAY ==="  
-          grep -rn "0x700\|IOCTL_DISK\|DeviceIoControl" docs/ tests/ src/ results/ 2>/dev/null | head -n 40
+          echo "=== API KERNEL ==="
+          grep -rn "NtCreateFile\|NtDeviceIoControlFile\|MmAllocatePhysicalMemory\|IoSynchronousDeviceIoControlRequest\|ObReferenceObjectByName" include/ src/ docs/ 2>/dev/null | head -n 60
       - name: subir artefacto 
         uses: actions/upload-artifact@v4
         with:
