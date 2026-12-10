@@ -45,7 +45,7 @@ static void bateria(void)
 		snprintf(lineas[0], 96, "Sin memoria");
 		return;
 	}
-	for (int i = 0; i < BLOQUE; i++)
+	for (int i = 0; i < (int)BLOQUE; i++)
 		buf[i] = (uint8_t)(i * 31);
 	FILE *f = fopen("Hdd:\\CrystalDisk360.tmp", "wb");
 	if (!f) {
@@ -53,7 +53,7 @@ static void bateria(void)
 		return;
 	}
 	uint64_t t0 = ahora();
-	for (int i = 0; i < BLOQUES; i++)
+	for (int i = 0; i < (int)BLOQUES; i++)
 		fwrite(buf, 1, BLOQUE, f);
 	fclose(f);
 	uint32_t ms_escritura = ms_entre(t0, ahora());
@@ -78,7 +78,7 @@ static void bateria(void)
 	uint32_t peor = 0;
 	uint64_t total = 0;
 	srand(12345);
-	for (int i = 0; i < ALEATORIAS; i++) {
+	for (int i = 0; i < (int)ALEATORIAS; i++) {
 		long pos = (long)(rand() % (BLOQUES * 1024 - 4)) * 1024;
 		fseek(f, pos, SEEK_SET);
 		uint64_t ti = ahora();
