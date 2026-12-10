@@ -18,28 +18,22 @@ enum {
 	CONTENT_SAVED_GAME = 1,
 	DEVICE_TYPE_HDD = 1,
 	MAX_DEVICES = 8,
+	LINEAS = 12,
 };
 
 static char linea_nombre[64] = "Disco: buscando...";
-static char linea_total[64] = "Capacidad: --";
-static char linea_libre[64] = "Libre: --";
-static char linea_uso[64] = "Uso: --";
-static char linea_smart1[96] = "diag0: --";
-static char linea_smart2[96] = "diag1: --";
-static char linea_horas[96] = "diag2: --";
-static char linea_temp[96] = "diag3: --";
-
+static char lineas[LINEAS][96];
 static uint8_t *buf;
+static uint32_t objeto_hdd;
+static uint32_t objeto_dvd;
 
 static void leer_disco(void)
 {
 	uint32_t bytes = 0;
 	HANDLE enumerator = 0;
 	uint32_t result = XamContentCreateDeviceEnumerator(CONTENT_SAVED_GAME, 0, MAX_DEVICES, &bytes, &enumerator);
-	if (result != ERROR_SUCCESS) {
-		snprintf(linea_nombre, sizeof linea_nombre, "Disco: error 0x%08X", (unsigned)result);
+	if (result != ERROR_SUCCESS)
 		return;
-	}
 	CONTENT_DEVICE_DATA devices[MAX_DEVICES];
 	uint32_t count = 0;
 	while (XamEnumerate(enumerator, 0, devices, sizeof devices, &count, NULL) == ERROR_SUCCESS && count) {
@@ -49,15 +43,8 @@ static void leer_disco(void)
 			char nombre[29] = { 0 };
 			for (uint32_t j = 0; j < 28 && devices[i].name[j]; j++)
 				nombre[j] = devices[i].name[j] < 128 ? (char)devices[i].name[j] : '?';
-			uint64_t total = devices[i].total_bytes;
-			uint64_t libre = devices[i].free_bytes;
-			snprintf(linea_nombre, sizeof linea_nombre, "Disco: %s", nombre);
-			snprintf(linea_total, sizeof linea_total, "Capacidad: %u.%u GB",
-				(unsigned)(total >> 30), (unsigned)((total % (1ull << 30)) * 10 >> 30));
-			snprintf(linea_libre, sizeof linea_libre, "Libre: %u.%u GB",
-				(unsigned)(libre >> 30), (unsigned)((libre % (1ull << 30)) * 10 >> 30));
-			snprintf(linea_uso, sizeof linea_uso, "Uso: %u%%",
-				total ? (unsigned)((total - libre) * 100 / total) : 0);
+			snprintf(linea_nombre, sizeof linea_nombre, "Disco: %s  %u GB",
+				nombre, (unsigned)(devices[i].total_bytes >> 30));
 		}
 	}
 	(void)NtClose(enumerator);
@@ -70,68 +57,104 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static void diag(const char *path, int tipo, char *linea, size_t tam)
+static void registrar(int n, const char *nombre, NTSTATUS status, uint32_t returned, int datos)
 {
-	uint32_t object = 0;
-	NTSTATUS open = abrir(path, &object);
-	if (!NT_SUCCESS(open) || !object) {
-		snprintf(linea, tam, "diag%d no abrio %08X", tipo, (unsigned)open);
-		return;
-	}
+	snprintf(lineas[n], sizeof lineas[n], "%2d %-18s st%08X ret%u datos%d",
+		n, nombre, (unsigned)status, (unsigned)returned, datos);
+	xsdk_log_write("CrystalDisk360: %s", lineas[n]);
+}
+
+static int hay_datos(int desde, int hasta)
+{
+	for (int i = desde; i < hasta; i++)
+		if (buf[i])
+			return 1;
+	return 0;
+}
+
+static void probar_ata(int n, const char *nombre, uint32_t codigo, uint32_t objeto, uint8_t comando)
+{
 	memset(buf, 0, 4096);
-	uint32_t header = (tipo == 3) ? 56 : 44;
-	*(uint16_t *)(buf + 0) = (uint16_t)header;
+	*(uint16_t *)(buf + 0) = 36;
+	*(uint16_t *)(buf + 2) = 0x0002;
+	*(uint32_t *)(buf + 8) = 512;
+	*(uint32_t *)(buf + 12) = 10;
+	*(uint32_t *)(buf + 16) = 36;
+	buf[21] = 1;
+	buf[23] = 0x4F;
+	buf[24] = 0xC2;
+	buf[25] = 0xE0;
+	buf[26] = comando;
+	if (comando == 0xB0)
+		buf[20] = 0xD0;
+	memcpy(buf + 28, buf + 20, 8);
+	uint32_t returned = 0;
+	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
+		codigo, objeto, buf, 548, buf, 548, &returned);
+	registrar(n, nombre, status, returned, hay_datos(36, 548));
+}
+
+static void probar_scsi(int n, const char *nombre, uint32_t codigo, uint32_t objeto)
+{
+	memset(buf, 0, 4096);
+	*(uint16_t *)(buf + 0) = 44;
 	buf[6] = 16;
 	buf[8] = 1;
 	*(uint32_t *)(buf + 12) = 512;
 	*(uint32_t *)(buf + 16) = 10;
-	*(uint32_t *)(buf + 20) = header;
-	uint8_t *cdb = buf + 28;
-	if (tipo == 0 || tipo == 3) {
-		cdb[0] = 0x12;
-		cdb[4] = 36;
-	} else {
-		cdb[0] = 0x85;
-		cdb[1] = 0x08;
-		cdb[2] = 0x0E;
-		cdb[4] = 1;
-		cdb[6] = 0x4F;
-		cdb[8] = 0xC2;
-		cdb[9] = 0xE0;
-		cdb[10] = 0xB0;
-		if (tipo == 1)
-			cdb[3] = 0xD0;
-		else {
-			cdb[1] = 0x04;
-			cdb[10] = 0xEC;
-		}
-	}
-	uint32_t total = header + 512;
+	*(uint32_t *)(buf + 20) = 44;
+	buf[28] = 0x12;
+	buf[32] = 36;
 	uint32_t returned = 0;
 	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
-		0x4D02C, object, buf, total, buf, total, &returned);
-	int datos = 0;
-	for (int i = 0; i < 512; i++)
-		if (buf[header + i])
-			datos = 1;
-	snprintf(linea, tam, "diag%d %s st%08X ret%u scsi%02X datos%d b0 %02X %02X %02X %02X",
-		tipo, path + 8, (unsigned)status, (unsigned)returned, buf[2], datos,
-		buf[header], buf[header + 1], buf[header + 2], buf[header + 3]);
-	xsdk_log_write("CrystalDisk360: %s", linea);
-	(void)ObDereferenceObject(object);
+		codigo, objeto, buf, 556, buf, 556, &returned);
+	registrar(n, nombre, status, returned, hay_datos(44, 556));
 }
 
-static void probar_smart(void)
+static void probar_smart_win(int n, const char *nombre, uint32_t codigo)
+{
+	memset(buf, 0, 4096);
+	*(uint32_t *)(buf + 0) = 512;
+	buf[4] = 0xD0;
+	buf[5] = 1;
+	buf[7] = 0x4F;
+	buf[8] = 0xC2;
+	buf[9] = 0xE0;
+	buf[10] = 0xB0;
+	uint32_t returned = 0;
+	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
+		codigo, objeto_hdd, buf, 548, buf, 548, &returned);
+	registrar(n, nombre, status, returned, hay_datos(16, 548));
+}
+
+static void probar_simple(int n, const char *nombre, uint32_t codigo, uint32_t objeto)
+{
+	memset(buf, 0, 4096);
+	uint32_t returned = 0;
+	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
+		codigo, objeto, NULL, 0, buf, 512, &returned);
+	registrar(n, nombre, status, returned, hay_datos(0, 512));
+}
+
+static void bateria(void)
 {
 	buf = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
-	if (!buf) {
-		snprintf(linea_smart1, sizeof linea_smart1, "Sin memoria fisica");
+	if (!buf)
 		return;
-	}
-	diag("\\Device\\Cdrom0", 0, linea_smart1, sizeof linea_smart1);
-	diag("\\Device\\Harddisk0\\Partition0", 1, linea_smart2, sizeof linea_smart2);
-	diag("\\Device\\Harddisk0\\Partition0", 2, linea_horas, sizeof linea_horas);
-	diag("\\Device\\Cdrom0", 3, linea_temp, sizeof linea_temp);
+	abrir("\\Device\\Harddisk0\\Partition0", &objeto_hdd);
+	abrir("\\Device\\Cdrom0", &objeto_dvd);
+	probar_simple(0, "GEOMETRIA HDD", 0x70000, objeto_hdd);
+	probar_ata(1, "ATA IDENTIFY", 0x4D02C, objeto_hdd, 0xEC);
+	probar_ata(2, "ATA SMART", 0x4D02C, objeto_hdd, 0xB0);
+	probar_ata(3, "ATA DIRECTO", 0x4D02E, objeto_hdd, 0xEC);
+	probar_ata(4, "ATA DVD A1", 0x4D02C, objeto_dvd, 0xA1);
+	probar_scsi(5, "SCSI INQUIRY DVD", 0x4D02C, objeto_dvd);
+	probar_scsi(6, "SCSI PASS DVD", 0x4D004, objeto_dvd);
+	probar_scsi(7, "SCSI PASS HDD", 0x4D004, objeto_hdd);
+	probar_scsi(8, "SCSI DIRECT DVD", 0x4D014, objeto_dvd);
+	probar_simple(9, "SMART VERSION", 0x74080, objeto_hdd);
+	probar_smart_win(10, "SMART RCV DATA", 0x7C088);
+	probar_smart_win(11, "SMART SEND CMD", 0x7C084);
 }
 
 static void run(uint32_t width, uint32_t height)
@@ -146,15 +169,9 @@ static void run(uint32_t width, uint32_t height)
 			return;
 		xsdk_gpu_set_target(width, height);
 		xsdk_text_draw(60, 30, 3, 0xFF00E5FF, "CrystalDisk360");
-		xsdk_text_draw(60, height / 5, 2, 0xFFFFFFFF, "Salud del disco duro");
-		xsdk_text_draw(60, height / 5 + 50, 2, 0xFFB0B0B0, linea_nombre);
-		xsdk_text_draw(60, height / 5 + 100, 2, 0xFFB0B0B0, linea_total);
-		xsdk_text_draw(60, height / 5 + 150, 2, 0xFFB0B0B0, linea_libre);
-		xsdk_text_draw(60, height / 5 + 200, 2, 0xFFB0B0B0, linea_uso);
-		xsdk_text_draw(60, height - 150, 1, 0xFFFFFF00, linea_smart1);
-		xsdk_text_draw(60, height - 125, 1, 0xFFFFFF00, linea_smart2);
-		xsdk_text_draw(60, height - 100, 1, 0xFF00FF00, linea_horas);
-		xsdk_text_draw(60, height - 75, 1, 0xFF00FF00, linea_temp);
+		xsdk_text_draw(60, 100, 2, 0xFFFFFFFF, linea_nombre);
+		for (int i = 0; i < LINEAS; i++)
+			xsdk_text_draw(60, 160 + i * 30, 1, 0xFFFFFF00, lineas[i]);
 		xsdk_text_draw(60, height - 45, 1, 0xFF808080, "Presiona Back para salir");
 		xsdk_gpu_resolve(address, width, height, CLEAR_ARGB);
 		xsdk_present_end();
@@ -177,7 +194,7 @@ int main(void)
 	if (!NT_SUCCESS(status))
 		xsdk_log_write("CrystalDisk360: text_open fallo 0x%08X", (unsigned)status);
 	leer_disco();
-	probar_smart();
+	bateria();
 	run(width, height);
 	xsdk_text_close();
 	xsdk_present_close();
