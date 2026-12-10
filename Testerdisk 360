@@ -20,7 +20,6 @@ enum {
 	BLOQUE = 1024 * 1024,
 	TRAMO = 64,
 	POR_ARCHIVO = 256,
-	MAX_ARCHIVOS = 16,
 };
 
 static uint32_t g_width;
@@ -104,7 +103,7 @@ static void prueba(const char *nombre, int bloques, int aleatorias)
 {
 	escala = 2;
 	total_lineas = 0;
-	int archivos = bloques / POR_ARCHIVO;
+	int archivos = bloques / (int)POR_ARCHIVO;
 	for (int i = 0; i < (int)BLOQUE; i++)
 		buf[i] = (uint8_t)(i * 31);
 	uint64_t t0 = ahora();
@@ -117,10 +116,10 @@ static void prueba(const char *nombre, int bloques, int aleatorias)
 			borrar_temporales(archivos);
 			return;
 		}
-		for (int i = 0; i < POR_ARCHIVO; i++) {
+		for (int i = 0; i < (int)POR_ARCHIVO; i++) {
 			fwrite(buf, 1, BLOQUE, f);
 			if (i % 16 == 0) {
-				dibujar(nombre, "Escribiendo", (a * POR_ARCHIVO + i) * 100 / bloques);
+				dibujar(nombre, "Escribiendo", (a * (int)POR_ARCHIVO + i) * 100 / bloques);
 				if (cancelado()) {
 					fclose(f);
 					borrar_temporales(archivos);
@@ -146,15 +145,15 @@ static void prueba(const char *nombre, int bloques, int aleatorias)
 		FILE *f = fopen(ruta, "rb");
 		if (!f)
 			continue;
-		for (int i = 0; i < POR_ARCHIVO; i++) {
+		for (int i = 0; i < (int)POR_ARCHIVO; i++) {
 			fread(buf, 1, BLOQUE, f);
 			leidos++;
-			if (leidos % TRAMO == 0) {
+			if (leidos % (int)TRAMO == 0) {
 				uint32_t ms = ms_entre(t_tramo, ahora());
-				unsigned mbps = ms ? TRAMO * 1000 / (int)ms : 0;
+				unsigned mbps = ms ? (unsigned)((int)TRAMO * 1000 / (int)ms) : 0;
 				if (mbps < peor_tramo) {
 					peor_tramo = mbps;
-					peor_en = leidos - TRAMO;
+					peor_en = leidos - (int)TRAMO;
 				}
 				t_tramo = ahora();
 			}
@@ -187,7 +186,7 @@ static void prueba(const char *nombre, int bloques, int aleatorias)
 		FILE *f = fopen(ruta, "rb");
 		if (!f)
 			continue;
-		long pos = (long)(rand() % (POR_ARCHIVO * 1024 - 4)) * 1024;
+		long pos = (long)(rand() % ((int)POR_ARCHIVO * 1024 - 4)) * 1024;
 		fseek(f, pos, SEEK_SET);
 		uint64_t ti = ahora();
 		fread(buf, 1, 4096, f);
@@ -230,14 +229,19 @@ static void leer_carpeta(const char *ruta, int profundidad)
 	while ((entrada = readdir(dir)) != NULL && !parar) {
 		if (entrada->d_name[0] == '.')
 			continue;
-		char completo[256];
-		snprintf(completo, sizeof completo, "%s%s", ruta, entrada->d_name);
+		char completo[512];
+		size_t largo_ruta = strlen(ruta);
+		size_t largo_nombre = strlen(entrada->d_name);
+		if (largo_ruta + largo_nombre + 2 >= sizeof completo)
+			continue;
+		memcpy(completo, ruta, largo_ruta);
+		memcpy(completo + largo_ruta, entrada->d_name, largo_nombre + 1);
 		DIR *sub = opendir(completo);
 		if (sub) {
 			closedir(sub);
-			char con_barra[256];
-			snprintf(con_barra, sizeof con_barra, "%s\\", completo);
-			leer_carpeta(con_barra, profundidad + 1);
+			completo[largo_ruta + largo_nombre] = '\\';
+			completo[largo_ruta + largo_nombre + 1] = '\0';
+			leer_carpeta(completo, profundidad + 1);
 			continue;
 		}
 		FILE *f = fopen(completo, "rb");
