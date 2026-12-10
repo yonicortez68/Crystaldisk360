@@ -29,10 +29,6 @@ static char linea_smart2[64] = "Serie: --";
 static char linea_horas[64] = "Horas encendido: --";
 static char linea_temp[64] = "Temperatura: -- C";
 
-static uint8_t entrada[36 + 512] __attribute__((aligned(4096)));
-static uint8_t salida[36 + 512] __attribute__((aligned(4096)));
-static uint8_t datos[512] __attribute__((aligned(4096)));
-
 static void leer_disco(void)
 {
 	uint32_t bytes = 0;
@@ -72,35 +68,64 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static NTSTATUS ata_comando(uint32_t object, uint8_t features, uint8_t command, uint8_t *data)
+static NTSTATUS scsi_identify(uint32_t object, int puntero, uint8_t *data)
 {
-	NTSTATUS status = 0;
-	for (int intento = 0; intento < 3; intento++) {
-		memset(entrada, 0, sizeof entrada);
-		memset(salida, 0, sizeof salida);
-		*(uint16_t *)(entrada + 0) = 36;
-		*(uint16_t *)(entrada + 2) = 0x0002;
-		*(uint32_t *)(entrada + 8) = 512;
-		*(uint32_t *)(entrada + 12) = 10;
-		*(uint32_t *)(entrada + 16) = 36;
-		uint8_t *task = entrada + 28;
-		task[0] = features;
-		task[1] = 1;
-		if (command == 0xB0) {
-			task[3] = 0x4F;
-			task[4] = 0xC2;
-		}
-		task[5] = 0xA0;
-		task[6] = command;
-		uint32_t returned = 0;
-		status = IoSynchronousDeviceIoControlRequest(
-			0x4D02C, object, entrada, sizeof entrada, salida, sizeof salida, &returned);
-		xsdk_log_write("CrystalDisk360: ATA cmd %02X feat %02X intento %d = 0x%08X returned %u",
-			command, features, intento, (unsigned)status, (unsigned)returned);
-		if (NT_SUCCESS(status))
-			break;
+	static uint8_t buf[44 + 512];
+	memset(buf, 0, sizeof buf);
+	*(uint16_t *)(buf + 0) = 44;
+	buf[6] = 12;
+	buf[8] = 1;
+	*(uint32_t *)(buf + 12) = 512;
+	*(uint32_t *)(buf + 16) = 10;
+	*(uint32_t *)(buf + 20) = puntero ? (uint32_t)(buf + 44) : 44;
+	*(uint32_t *)(buf + 24) = 44;
+	uint8_t *cdb = buf + 28;
+	cdb[0] = 0xA1;
+	cdb[1] = 0x08;
+	cdb[2] = 0x0E;
+	cdb[4] = 1;
+	cdb[8] = 0xA0;
+	cdb[9] = 0xEC;
+	uint32_t returned = 0;
+	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
+		0x4D004, object, buf, sizeof buf, buf, sizeof buf, &returned);
+	xsdk_log_write("CrystalDisk360: SCSI ptr %d = 0x%08X returned %u status %02X",
+		puntero, (unsigned)status, (unsigned)returned, buf[2]);
+	memcpy(data, buf + 44, 512);
+	return status;
+}
+
+static NTSTATUS ata_general(uint32_t object, uint8_t features, uint8_t command, int modo, uint8_t *data)
+{
+	static uint8_t ata[36 + 512];
+	static uint8_t salida[36 + 512];
+	memset(ata, 0, sizeof ata);
+	memset(salida, 0, sizeof salida);
+	*(uint16_t *)(ata + 0) = modo == 2 ? (uint16_t)sizeof ata : 36;
+	*(uint16_t *)(ata + 2) = 0x0002;
+	*(uint32_t *)(ata + 8) = 512;
+	*(uint32_t *)(ata + 12) = 10;
+	*(uint32_t *)(ata + 16) = modo == 0 ? (uint32_t)(ata + 36) : 36;
+	uint8_t *task = ata + 28;
+	task[0] = features;
+	task[1] = 1;
+	if (command == 0xB0) {
+		task[3] = 0x4F;
+		task[4] = 0xC2;
 	}
-	memcpy(data, salida + 36, 512);
+	task[5] = 0xA0;
+	task[6] = command;
+	uint32_t returned = 0;
+	NTSTATUS status;
+	if (modo == 1)
+		status = IoSynchronousDeviceIoControlRequest(
+			0x4D02C, object, ata, sizeof ata, salida, sizeof salida, &returned);
+	else
+		status = IoSynchronousDeviceIoControlRequest(
+			0x4D02C, object, ata, sizeof ata, ata, sizeof ata, &returned);
+	xsdk_log_write("CrystalDisk360: ATA cmd %02X modo %d = 0x%08X returned %u",
+		command, modo, (unsigned)status, (unsigned)returned);
+	memcpy(data, (modo == 1 ? salida : ata) + 36, 512);
 	return status;
 }
 
@@ -117,6 +142,7 @@ static void texto_identify(const uint8_t *data, uint32_t offset, uint32_t largo,
 
 static void probar_smart(void)
 {
+	static uint8_t data[512];
 	uint32_t object = 0;
 	NTSTATUS status = abrir("\\Device\\Harddisk0\\Partition0", &object);
 	if (!NT_SUCCESS(status) || !object) {
@@ -124,19 +150,26 @@ static void probar_smart(void)
 		return;
 	}
 
-	status = ata_comando(object, 0, 0xEC, datos);
+	// Calentamiento: misma secuencia de la corrida que jalo.
+	NTSTATUS w1 = scsi_identify(object, 0, data);
+	NTSTATUS w2 = scsi_identify(object, 1, data);
+	NTSTATUS w3 = ata_general(object, 0, 0xEC, 0, data);
+
+	status = ata_general(object, 0, 0xEC, 1, data);
 	if (NT_SUCCESS(status)) {
 		char modelo[41] = { 0 };
 		char serie[21] = { 0 };
-		texto_identify(datos, 54, 40, modelo);
-		texto_identify(datos, 20, 20, serie);
+		texto_identify(data, 54, 40, modelo);
+		texto_identify(data, 20, 20, serie);
 		snprintf(linea_smart1, sizeof linea_smart1, "Modelo: %s", modelo);
 		snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s", serie);
 	} else {
 		snprintf(linea_smart1, sizeof linea_smart1, "IDENTIFY: 0x%08X", (unsigned)status);
+		snprintf(linea_smart2, sizeof linea_smart2, "calentamiento %03X %03X %03X",
+			(unsigned)(w1 & 0xFFF), (unsigned)(w2 & 0xFFF), (unsigned)(w3 & 0xFFF));
 	}
 
-	status = ata_comando(object, 0xD0, 0xB0, datos);
+	status = ata_general(object, 0xD0, 0xB0, 1, data);
 	(void)ObDereferenceObject(object);
 	if (!NT_SUCCESS(status)) {
 		snprintf(linea_horas, sizeof linea_horas, "SMART READ: 0x%08X", (unsigned)status);
@@ -145,7 +178,7 @@ static void probar_smart(void)
 	uint32_t reasignados = 0;
 	uint32_t pendientes = 0;
 	for (uint32_t i = 0; i < 30; i++) {
-		const uint8_t *attr = datos + 2 + i * 12;
+		const uint8_t *attr = data + 2 + i * 12;
 		uint64_t raw = 0;
 		for (int b = 5; b >= 0; b--)
 			raw = raw << 8 | attr[5 + b];
