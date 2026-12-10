@@ -26,24 +26,14 @@ static char linea_libre[64] = "Libre: --";
 static char linea_uso[64] = "Uso: --";
 static char linea_smart1[96] = "Modelo: --";
 static char linea_smart2[96] = "Serie: --";
-static char linea_horas[64] = "Horas encendido: --";
+static char linea_horas[96] = "Horas encendido: --";
 static char linea_temp[64] = "Temperatura: -- C";
 
 static uint8_t *buf;
 static uint8_t *buf_datos;
-static int variante_buena = -1;
-
-static uint32_t puntero_variante(int variante)
-{
-	uint32_t base = (uint32_t)buf_datos;
-	switch (variante) {
-	case 0: return base;
-	case 1: return base & 0x1FFFFFFF;
-	case 2: return (base & 0x1FFFFFFF) | 0x80000000;
-	case 3: return (base & 0x1FFFFFFF) | 0xA0000000;
-	default: return (base & 0x1FFFFFFF) | 0xC0000000;
-	}
-}
+static int flags_buenas = -1;
+static uint32_t ultimo_returned;
+static uint8_t ultimos_regs[8];
 
 static void leer_disco(void)
 {
@@ -84,15 +74,15 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static NTSTATUS ata(uint32_t object, int variante, uint8_t features, uint8_t command, uint8_t *data)
+static NTSTATUS ata(uint32_t object, int flags, uint8_t features, uint8_t command, uint8_t *data)
 {
 	memset(buf, 0, 36);
 	memset(buf_datos, 0, 512);
 	*(uint16_t *)(buf + 0) = 36;
-	*(uint16_t *)(buf + 2) = 0x0002;
+	*(uint16_t *)(buf + 2) = (uint16_t)flags;
 	*(uint32_t *)(buf + 8) = 512;
 	*(uint32_t *)(buf + 12) = 10;
-	*(uint32_t *)(buf + 16) = puntero_variante(variante);
+	*(uint32_t *)(buf + 16) = (uint32_t)buf_datos;
 	uint8_t *task = buf + 28;
 	task[0] = features;
 	task[1] = 1;
@@ -105,21 +95,20 @@ static NTSTATUS ata(uint32_t object, int variante, uint8_t features, uint8_t com
 	uint32_t returned = 0;
 	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
 		0x4D02C, object, buf, 36, buf, 36, &returned);
-	// Leer por el alias sin cache por si el DMA dejo la cache vieja.
-	uint8_t *sin_cache = (uint8_t *)(((uint32_t)buf_datos & 0x1FFFFFFF) | 0xC0000000);
-	xsdk_log_write("CrystalDisk360: ATA cmd %02X var %d = 0x%08X ret %u datos %02X %02X sinc %02X %02X",
-		command, variante, (unsigned)status, (unsigned)returned,
-		buf_datos[54], buf_datos[55], sin_cache[54], sin_cache[55]);
+	ultimo_returned = returned;
+	memcpy(ultimos_regs, buf + 28, 8);
+	xsdk_log_write("CrystalDisk360: ATA cmd %02X flags %02X = 0x%08X ret %u regs %02X %02X %02X %02X %02X %02X %02X %02X",
+		command, flags, (unsigned)status, (unsigned)returned,
+		buf[28], buf[29], buf[30], buf[31], buf[32], buf[33], buf[34], buf[35]);
 	if (NT_SUCCESS(status) && data)
-		memcpy(data, sin_cache, 512);
+		memcpy(data, buf_datos, 512);
 	return status;
 }
 
 static int datos_presentes(void)
 {
-	uint8_t *sin_cache = (uint8_t *)(((uint32_t)buf_datos & 0x1FFFFFFF) | 0xC0000000);
 	for (int i = 0; i < 512; i++)
-		if (sin_cache[i] || buf_datos[i])
+		if (buf_datos[i])
 			return 1;
 	return 0;
 }
@@ -150,19 +139,22 @@ static void probar_smart(void)
 		snprintf(linea_smart1, sizeof linea_smart1, "ATA: no abrio 0x%08X", (unsigned)status);
 		return;
 	}
-	char resumen[96] = "vars:";
-	for (int v = 0; v < 5; v++) {
-		status = ata(object, v, 0, 0xEC, data);
+	static const int lista_flags[] = { 0x00, 0x01, 0x02, 0x03, 0x04, 0x06, 0x12, 0x22 };
+	char resumen[96] = "flags:";
+	for (int i = 0; i < 8; i++) {
+		status = ata(object, lista_flags[i], 0, 0xEC, data);
 		snprintf(resumen + strlen(resumen), sizeof resumen - strlen(resumen),
-			" %d:%03X/%d", v, (unsigned)(status & 0xFFF), datos_presentes());
+			" %02X:%03X/%d", lista_flags[i], (unsigned)(status & 0xFFF), datos_presentes());
 		if (NT_SUCCESS(status) && datos_presentes()) {
-			variante_buena = v;
+			flags_buenas = lista_flags[i];
 			break;
 		}
 	}
-	if (variante_buena < 0) {
-		snprintf(linea_smart1, sizeof linea_smart1, "Exito pero sin datos datos %08X", (unsigned)(uint32_t)buf_datos);
-		snprintf(linea_smart2, sizeof linea_smart2, "%s", resumen);
+	if (flags_buenas < 0) {
+		snprintf(linea_smart1, sizeof linea_smart1, "%s", resumen);
+		snprintf(linea_smart2, sizeof linea_smart2, "ret %u regs %02X %02X %02X %02X %02X %02X %02X %02X",
+			(unsigned)ultimo_returned, ultimos_regs[0], ultimos_regs[1], ultimos_regs[2], ultimos_regs[3],
+			ultimos_regs[4], ultimos_regs[5], ultimos_regs[6], ultimos_regs[7]);
 		(void)ObDereferenceObject(object);
 		return;
 	}
@@ -172,9 +164,9 @@ static void probar_smart(void)
 	texto_identify(data, 54, 40, modelo);
 	texto_identify(data, 20, 20, serie);
 	snprintf(linea_smart1, sizeof linea_smart1, "Modelo: %s", modelo);
-	snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s (var %d)", serie, variante_buena);
+	snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s (flags %02X)", serie, flags_buenas);
 
-	status = ata(object, variante_buena, 0xD0, 0xB0, data);
+	status = ata(object, flags_buenas, 0xD0, 0xB0, data);
 	(void)ObDereferenceObject(object);
 	if (!NT_SUCCESS(status)) {
 		snprintf(linea_horas, sizeof linea_horas, "SMART READ: 0x%08X", (unsigned)status);
