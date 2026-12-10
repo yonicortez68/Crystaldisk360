@@ -30,6 +30,8 @@ static char linea_horas[96] = "Horas encendido: --";
 static char linea_temp[64] = "Temperatura: -- C";
 
 static uint8_t *buf;
+static uint8_t *buf_datos;
+static uint32_t buf_datos_fis;
 
 static void leer_disco(void)
 {
@@ -70,15 +72,16 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static NTSTATUS ata(uint32_t object, uint8_t features, uint8_t command, uint8_t *data)
+static int hay_datos(const uint8_t *p)
 {
-	memset(buf, 0, 36 + 512);
-	*(uint16_t *)(buf + 0) = 36;
-	*(uint16_t *)(buf + 2) = 0x0002;
-	*(uint32_t *)(buf + 8) = 512;
-	*(uint32_t *)(buf + 12) = 10;
-	*(uint32_t *)(buf + 16) = 36;
-	uint8_t *task = buf + 28;
+	for (int i = 0; i < 512; i++)
+		if (p[i])
+			return 1;
+	return 0;
+}
+
+static void llenar_task(uint8_t *task, uint8_t features, uint8_t command)
+{
 	task[0] = features;
 	task[1] = 1;
 	if (command == 0xB0) {
@@ -87,22 +90,53 @@ static NTSTATUS ata(uint32_t object, uint8_t features, uint8_t command, uint8_t 
 	}
 	task[5] = 0xA0;
 	task[6] = command;
-	uint32_t returned = 0;
-	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
-		0x4D02C, object, buf, 36 + 512, buf, 36 + 512, &returned);
-	xsdk_log_write("CrystalDisk360: ATA cmd %02X = 0x%08X ret %u err %02X estado %02X",
-		command, (unsigned)status, (unsigned)returned, buf[28], buf[34]);
-	if (NT_SUCCESS(status) && data)
-		memcpy(data, buf + 36, 512);
-	return status;
 }
 
-static int datos_presentes(void)
+static NTSTATUS intento(uint32_t object, int tipo, uint8_t features, uint8_t command, uint8_t *data)
 {
-	for (int i = 0; i < 512; i++)
-		if (buf[36 + i])
-			return 1;
-	return 0;
+	memset(buf, 0, 4096);
+	memset(buf_datos, 0, 4096);
+	uint32_t returned = 0;
+	NTSTATUS status;
+	if (tipo == 2) {
+		*(uint32_t *)(buf + 0) = 512;
+		llenar_task(buf + 4, features, command);
+		buf[12] = 0;
+		status = IoSynchronousDeviceIoControlRequest(
+			0x7C088, object, buf, 32, buf, 32 + 512, &returned);
+		xsdk_log_write("CrystalDisk360: tipo2 cmd %02X = 0x%08X ret %u",
+			command, (unsigned)status, (unsigned)returned);
+		if (NT_SUCCESS(status) && data)
+			memcpy(data, buf + 32, 512);
+		return status;
+	}
+	*(uint16_t *)(buf + 0) = 36;
+	*(uint16_t *)(buf + 2) = 0x0002;
+	*(uint32_t *)(buf + 8) = 512;
+	*(uint32_t *)(buf + 12) = 10;
+	llenar_task(buf + 28, features, command);
+	if (tipo == 0) {
+		*(uint32_t *)(buf + 16) = buf_datos_fis;
+		status = IoSynchronousDeviceIoControlRequest(
+			0x4D030, object, buf, 36, buf, 36, &returned);
+		if (NT_SUCCESS(status) && data)
+			memcpy(data, buf_datos, 512);
+	} else if (tipo == 1) {
+		*(uint32_t *)(buf + 16) = (uint32_t)buf_datos;
+		status = IoSynchronousDeviceIoControlRequest(
+			0x4D030, object, buf, 36, buf, 36, &returned);
+		if (NT_SUCCESS(status) && data)
+			memcpy(data, buf_datos, 512);
+	} else {
+		*(uint32_t *)(buf + 16) = 36;
+		status = IoSynchronousDeviceIoControlRequest(
+			0x4D02C, object, buf, 36, buf, 36 + 512, &returned);
+		if (NT_SUCCESS(status) && data)
+			memcpy(data, buf + 36, 512);
+	}
+	xsdk_log_write("CrystalDisk360: tipo%d cmd %02X = 0x%08X ret %u err %02X estado %02X",
+		tipo, command, (unsigned)status, (unsigned)returned, buf[28], buf[34]);
+	return status;
 }
 
 static void texto_identify(const uint8_t *data, uint32_t offset, uint32_t largo, char *destino)
@@ -120,53 +154,49 @@ static void probar_smart(void)
 {
 	static uint8_t data[512];
 	buf = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
-	if (!buf) {
+	buf_datos = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
+	if (!buf || !buf_datos) {
 		snprintf(linea_smart1, sizeof linea_smart1, "Sin memoria fisica");
 		return;
 	}
-	const char *rutas[] = {
-		"\\Device\\Harddisk0\\Partition0",
-		"\\Device\\Harddisk0",
-	};
+	buf_datos_fis = MmGetPhysicalAddress(buf_datos);
 	uint32_t object = 0;
-	NTSTATUS status = 0;
-	int ruta_buena = -1;
-	char resumen[96] = "rutas:";
-	for (int r = 0; r < 2; r++) {
-		status = abrir(rutas[r], &object);
-		if (!NT_SUCCESS(status) || !object) {
-			snprintf(resumen + strlen(resumen), sizeof resumen - strlen(resumen),
-				" %d:noabrio%08X", r, (unsigned)status);
-			continue;
-		}
-		status = ata(object, 0, 0xEC, data);
-		snprintf(resumen + strlen(resumen), sizeof resumen - strlen(resumen),
-			" %d:%08X/%d", r, (unsigned)status, datos_presentes());
-		if (NT_SUCCESS(status) && datos_presentes()) {
-			ruta_buena = r;
-			break;
-		}
-		(void)ObDereferenceObject(object);
-		object = 0;
-	}
-	if (ruta_buena < 0) {
-		snprintf(linea_smart1, sizeof linea_smart1, "IDENTIFY sin datos, offset 36");
-		snprintf(linea_smart2, sizeof linea_smart2, "%s", resumen);
+	NTSTATUS status = abrir("\\Device\\Harddisk0\\Partition0", &object);
+	if (!NT_SUCCESS(status) || !object) {
+		snprintf(linea_smart1, sizeof linea_smart1, "No abrio: 0x%08X", (unsigned)status);
 		return;
 	}
-
+	char resumen[96] = "tipos:";
+	int tipo_bueno = -1;
+	for (int tipo = 0; tipo < 4; tipo++) {
+		memset(data, 0, sizeof data);
+		status = intento(object, tipo, 0, 0xEC, data);
+		snprintf(resumen + strlen(resumen), sizeof resumen - strlen(resumen),
+			" %d:%08X/%d", tipo, (unsigned)status, hay_datos(data));
+		if (NT_SUCCESS(status) && hay_datos(data)) {
+			tipo_bueno = tipo;
+			break;
+		}
+	}
+	if (tipo_bueno < 0) {
+		snprintf(linea_smart1, sizeof linea_smart1, "IDENTIFY sin datos");
+		snprintf(linea_smart2, sizeof linea_smart2, "%s", resumen);
+		(void)ObDereferenceObject(object);
+		return;
+	}
 	char modelo[41] = { 0 };
 	char serie[21] = { 0 };
 	texto_identify(data, 54, 40, modelo);
 	texto_identify(data, 20, 20, serie);
 	snprintf(linea_smart1, sizeof linea_smart1, "Modelo: %s", modelo);
-	snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s (ruta %d)", serie, ruta_buena);
+	snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s (tipo %d)", serie, tipo_bueno);
 
-	status = ata(object, 0xD0, 0xB0, data);
+	memset(data, 0, sizeof data);
+	status = intento(object, tipo_bueno, 0xD0, 0xB0, data);
 	(void)ObDereferenceObject(object);
-	if (!NT_SUCCESS(status) || !datos_presentes()) {
+	if (!NT_SUCCESS(status) || !hay_datos(data)) {
 		snprintf(linea_horas, sizeof linea_horas, "SMART READ: 0x%08X datos %d",
-			(unsigned)status, datos_presentes());
+			(unsigned)status, hay_datos(data));
 		return;
 	}
 	uint32_t reasignados = 0;
