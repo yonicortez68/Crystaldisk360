@@ -18,8 +18,8 @@ enum {
 	CLEAR_ARGB = 0xFF101820,
 	LINEAS = 10,
 	BLOQUE = 1024 * 1024,
-	BLOQUES = 64,
-	ALEATORIAS = 200,
+	BLOQUES = 256,
+	ALEATORIAS = 500,
 };
 
 static char lineas[LINEAS][96];
@@ -49,7 +49,7 @@ static void bateria(void)
 		buf[i] = (uint8_t)(i * 31);
 	FILE *f = fopen("Hdd:\\CrystalDisk360.tmp", "wb");
 	if (!f) {
-		snprintf(lineas[0], 96, "No pude crear archivo en Hdd:");
+		snprintf(lineas[0], 96, "No pude crear archivo");
 		return;
 	}
 	uint64_t t0 = ahora();
@@ -57,12 +57,12 @@ static void bateria(void)
 		fwrite(buf, 1, BLOQUE, f);
 	fclose(f);
 	uint32_t ms_escritura = ms_entre(t0, ahora());
-	snprintf(lineas[0], 96, "Escritura seq: %u MB/s",
+	snprintf(lineas[0], 96, "Escritura: %u MB/s",
 		ms_escritura ? (unsigned)(BLOQUES * 1000 / ms_escritura) : 0);
 
 	f = fopen("Hdd:\\CrystalDisk360.tmp", "rb");
 	if (!f) {
-		snprintf(lineas[1], 96, "No pude leer el archivo");
+		snprintf(lineas[1], 96, "No pude leer archivo");
 		return;
 	}
 	t0 = ahora();
@@ -71,11 +71,12 @@ static void bateria(void)
 	while ((n = fread(buf, 1, BLOQUE, f)) > 0)
 		leidos += n;
 	uint32_t ms_lectura = ms_entre(t0, ahora());
-	snprintf(lineas[1], 96, "Lectura seq: %u MB/s  (%u MB)",
+	snprintf(lineas[1], 96, "Lectura: %u MB/s (%u MB)",
 		ms_lectura ? (unsigned)(BLOQUES * 1000 / ms_lectura) : 0,
 		(unsigned)(leidos >> 20));
 
 	uint32_t peor = 0;
+	uint32_t lentas = 0;
 	uint64_t total = 0;
 	srand(12345);
 	for (int i = 0; i < (int)ALEATORIAS; i++) {
@@ -87,20 +88,24 @@ static void bateria(void)
 		total += ms;
 		if (ms > peor)
 			peor = ms;
+		if (ms > 50)
+			lentas++;
 	}
 	fclose(f);
-	snprintf(lineas[2], 96, "Aleatorio 4K: prom %u ms  peor %u ms",
-		(unsigned)(total / ALEATORIAS), (unsigned)peor);
+	snprintf(lineas[2], 96, "Aleatorio prom: %u ms",
+		(unsigned)(total / ALEATORIAS));
+	snprintf(lineas[3], 96, "Peor: %u ms  Lentas: %u",
+		(unsigned)peor, (unsigned)lentas);
 
 	unsigned seq = ms_lectura ? BLOQUES * 1000 / ms_lectura : 0;
 	const char *veredicto = "SANO";
-	if (seq < 40 || peor > 100)
+	if (seq < 20 || peor > 200 || lentas > 5)
 		veredicto = "SOSPECHOSO";
-	if (seq < 15 || peor > 500)
-		veredicto = "CRITICO, respalda ya";
-	snprintf(lineas[3], 96, "Veredicto: %s", veredicto);
+	if (seq < 10 || peor > 1000 || lentas > 25)
+		veredicto = "CRITICO";
+	snprintf(lineas[4], 96, "Veredicto: %s", veredicto);
 	remove("Hdd:\\CrystalDisk360.tmp");
-	for (int i = 0; i < 4; i++)
+	for (int i = 0; i < 5; i++)
 		xsdk_log_write("CrystalDisk360: %s", lineas[i]);
 }
 
@@ -115,11 +120,11 @@ static void run(uint32_t width, uint32_t height)
 		if (!NT_SUCCESS(status))
 			return;
 		xsdk_gpu_set_target(width, height);
-		xsdk_text_draw(60, 30, 3, 0xFF00E5FF, "CrystalDisk360");
-		xsdk_text_draw(60, 100, 2, 0xFFFFFFFF, "Salud del disco duro");
-		for (int i = 0; i < 4; i++)
-			xsdk_text_draw(60, 180 + i * 50, 2, 0xFFFFFF00, lineas[i]);
-		xsdk_text_draw(60, height - 45, 1, 0xFF808080, "Presiona Back para salir");
+		xsdk_text_draw(80, 30, 3, 0xFF00E5FF, "CrystalDisk360");
+		xsdk_text_draw(80, 100, 2, 0xFFFFFFFF, "Salud del disco");
+		for (int i = 0; i < 5; i++)
+			xsdk_text_draw(80, 180 + i * 50, 2, 0xFFFFFF00, lineas[i]);
+		xsdk_text_draw(80, height - 45, 1, 0xFF808080, "Back para salir");
 		xsdk_gpu_resolve(address, width, height, CLEAR_ARGB);
 		xsdk_present_end();
 	}
