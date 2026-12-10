@@ -30,7 +30,7 @@ static char linea_horas[64] = "Horas encendido: --";
 static char linea_temp[64] = "Temperatura: -- C";
 
 static uint8_t *buf;
-static int variante_buena = -1;
+static uint8_t *buf_datos;
 
 static void leer_disco(void)
 {
@@ -71,49 +71,33 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static NTSTATUS ata(uint32_t object, int variante, uint8_t features, uint8_t command, uint8_t *data)
+static NTSTATUS ata(uint32_t object, uint8_t features, uint8_t command, uint8_t *data)
 {
-	memset(buf, 0, 36 + 512);
-	*(uint16_t *)(buf + 0) = variante == 3 ? 36 + 512 : 36;
-	*(uint16_t *)(buf + 2) = variante == 4 ? 0x0006 : 0x0002;
+	memset(buf, 0, 36);
+	memset(buf_datos, 0, 512);
+	*(uint16_t *)(buf + 0) = 36;
+	*(uint16_t *)(buf + 2) = 0x0002;
 	*(uint32_t *)(buf + 8) = 512;
 	*(uint32_t *)(buf + 12) = 10;
-	*(uint32_t *)(buf + 16) = variante == 1 ? (uint32_t)(buf + 36) : 36;
-	uint8_t *task = buf + (variante == 2 ? 20 : 28);
+	*(uint32_t *)(buf + 16) = (uint32_t)buf_datos;
+	uint8_t *task = buf + 28;
 	task[0] = features;
-	task[1] = variante == 6 ? 0 : 1;
+	task[1] = 1;
 	if (command == 0xB0) {
 		task[3] = 0x4F;
 		task[4] = 0xC2;
 	}
-	task[5] = variante == 5 ? 0xE0 : 0xA0;
+	task[5] = 0xA0;
 	task[6] = command;
-	if (variante == 7) {
-		*(uint32_t *)(buf + 8) = 0;
-		*(uint32_t *)(buf + 16) = 0;
-	}
 	uint32_t returned = 0;
 	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
-		0x4D02C, object, buf, 36 + 512, buf, 36 + 512, &returned);
-	xsdk_log_write("CrystalDisk360: ATA cmd %02X var %d = 0x%08X returned %u",
-		command, variante, (unsigned)status, (unsigned)returned);
+		0x4D02C, object, buf, 36, buf, 36, &returned);
+	xsdk_log_write("CrystalDisk360: ATA cmd %02X = 0x%08X returned %u datos %02X %02X %02X %02X",
+		command, (unsigned)status, (unsigned)returned,
+		buf_datos[0], buf_datos[1], buf_datos[54], buf_datos[55]);
 	if (NT_SUCCESS(status) && data)
-		memcpy(data, buf + 36, 512);
+		memcpy(data, buf_datos, 512);
 	return status;
-}
-
-static int buscar_texto(void)
-{
-	int mejor = 0;
-	for (int i = 0; i < 36 + 512; i++) {
-		int len = 0;
-		while (i + len < 36 + 512 && buf[i + len] >= 32 && buf[i + len] < 127)
-			len++;
-		if (len > mejor)
-			mejor = len;
-		i += len;
-	}
-	return mejor;
 }
 
 static void texto_identify(const uint8_t *data, uint32_t offset, uint32_t largo, char *destino)
@@ -131,7 +115,8 @@ static void probar_smart(void)
 {
 	static uint8_t data[512];
 	buf = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
-	if (!buf) {
+	buf_datos = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
+	if (!buf || !buf_datos) {
 		snprintf(linea_smart1, sizeof linea_smart1, "Sin memoria fisica");
 		return;
 	}
@@ -141,31 +126,21 @@ static void probar_smart(void)
 		snprintf(linea_smart1, sizeof linea_smart1, "ATA: no abrio 0x%08X", (unsigned)status);
 		return;
 	}
-	char resumen[96] = "vars:";
-	for (int v = 0; v < 8; v++) {
-		status = ata(object, v, 0, 0xEC, data);
-		snprintf(resumen + strlen(resumen), sizeof resumen - strlen(resumen),
-			" %d:%03X", v, (unsigned)(status & 0xFFF));
-		if (NT_SUCCESS(status) && buscar_texto() >= 8) {
-			variante_buena = v;
-			break;
-		}
-	}
-	if (variante_buena < 0) {
-		snprintf(linea_smart1, sizeof linea_smart1, "Ninguna variante dio datos");
-		snprintf(linea_smart2, sizeof linea_smart2, "%s", resumen);
+
+	status = ata(object, 0, 0xEC, data);
+	if (!NT_SUCCESS(status)) {
+		snprintf(linea_smart1, sizeof linea_smart1, "IDENTIFY: 0x%08X", (unsigned)status);
 		(void)ObDereferenceObject(object);
 		return;
 	}
-
 	char modelo[41] = { 0 };
 	char serie[21] = { 0 };
 	texto_identify(data, 54, 40, modelo);
 	texto_identify(data, 20, 20, serie);
 	snprintf(linea_smart1, sizeof linea_smart1, "Modelo: %s", modelo);
-	snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s (var %d)", serie, variante_buena);
+	snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s", serie);
 
-	status = ata(object, variante_buena, 0xD0, 0xB0, data);
+	status = ata(object, 0xD0, 0xB0, data);
 	(void)ObDereferenceObject(object);
 	if (!NT_SUCCESS(status)) {
 		snprintf(linea_horas, sizeof linea_horas, "SMART READ: 0x%08X", (unsigned)status);
