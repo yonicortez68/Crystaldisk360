@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "xsdk/gpu.h"
 #include "xsdk/kernel.h"
@@ -15,61 +16,92 @@ enum {
 	SWAP_INTERVAL = 1,
 	BEGIN_TIMEOUT_MS = 5000,
 	CLEAR_ARGB = 0xFF101820,
-	LINEAS = 14,
+	LINEAS = 10,
+	BLOQUE = 1024 * 1024,
+	BLOQUES = 64,
+	ALEATORIAS = 200,
 };
 
 static char lineas[LINEAS][96];
-static int total_lineas;
 static uint8_t *buf;
 
-static NTSTATUS abrir(const char *path, uint32_t *object)
+static uint64_t ahora(void)
 {
-	const ANSI_STRING name = { (uint16_t)strlen(path), (uint16_t)(strlen(path) + 1), path };
-	*object = 0;
-	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
+	uint32_t alto;
+	uint32_t bajo;
+	__asm__ volatile("mftbu %0; mftb %1" : "=r"(alto), "=r"(bajo));
+	return ((uint64_t)alto << 32) | bajo;
 }
 
-static void anotar(const char *texto)
+static uint32_t ms_entre(uint64_t inicio, uint64_t fin)
 {
-	if (total_lineas < (int)LINEAS)
-		snprintf(lineas[total_lineas++], 96, "%s", texto);
-	xsdk_log_write("CrystalDisk360: %s", texto);
-}
-
-static void escanear(const char *nombre, uint32_t objeto, uint32_t base)
-{
-	char texto[96];
-	int encontrados = 0;
-	for (uint32_t codigo = base; codigo < base + 0x100; codigo += 4) {
-		memset(buf, 0, 4096);
-		uint32_t returned = 0;
-		NTSTATUS status = IoSynchronousDeviceIoControlRequest(
-			codigo, objeto, buf, 548, buf, 548, &returned);
-		if (status == (NTSTATUS)0xC0000010)
-			continue;
-		encontrados++;
-		snprintf(texto, sizeof texto, "%s %05X st%08X ret%u",
-			nombre, (unsigned)codigo, (unsigned)status, (unsigned)returned);
-		anotar(texto);
-	}
-	snprintf(texto, sizeof texto, "%s base %05X: %d reconocidos",
-		nombre, (unsigned)base, encontrados);
-	anotar(texto);
+	return (uint32_t)((fin - inicio) / 50000);
 }
 
 static void bateria(void)
 {
-	buf = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
-	if (!buf)
+	buf = MmAllocatePhysicalMemoryEx(0, BLOQUE, PAGE_READWRITE, 0, UINT32_MAX, 0);
+	if (!buf) {
+		snprintf(lineas[0], 96, "Sin memoria");
 		return;
-	uint32_t hdd = 0;
-	uint32_t dvd = 0;
-	abrir("\\Device\\Harddisk0\\Partition0", &hdd);
-	abrir("\\Device\\Cdrom0", &dvd);
-	escanear("HDD", hdd, 0x2D000);
-	escanear("HDD", hdd, 0x56000);
-	escanear("HDD", hdd, 0x4D100);
-	escanear("DVD", dvd, 0x2D000);
+	}
+	for (int i = 0; i < BLOQUE; i++)
+		buf[i] = (uint8_t)(i * 31);
+	FILE *f = fopen("Hdd:\\CrystalDisk360.tmp", "wb");
+	if (!f) {
+		snprintf(lineas[0], 96, "No pude crear archivo en Hdd:");
+		return;
+	}
+	uint64_t t0 = ahora();
+	for (int i = 0; i < BLOQUES; i++)
+		fwrite(buf, 1, BLOQUE, f);
+	fclose(f);
+	uint32_t ms_escritura = ms_entre(t0, ahora());
+	snprintf(lineas[0], 96, "Escritura seq: %u MB/s",
+		ms_escritura ? (unsigned)(BLOQUES * 1000 / ms_escritura) : 0);
+
+	f = fopen("Hdd:\\CrystalDisk360.tmp", "rb");
+	if (!f) {
+		snprintf(lineas[1], 96, "No pude leer el archivo");
+		return;
+	}
+	t0 = ahora();
+	size_t leidos = 0;
+	size_t n;
+	while ((n = fread(buf, 1, BLOQUE, f)) > 0)
+		leidos += n;
+	uint32_t ms_lectura = ms_entre(t0, ahora());
+	snprintf(lineas[1], 96, "Lectura seq: %u MB/s  (%u MB)",
+		ms_lectura ? (unsigned)(BLOQUES * 1000 / ms_lectura) : 0,
+		(unsigned)(leidos >> 20));
+
+	uint32_t peor = 0;
+	uint64_t total = 0;
+	srand(12345);
+	for (int i = 0; i < ALEATORIAS; i++) {
+		long pos = (long)(rand() % (BLOQUES * 1024 - 4)) * 1024;
+		fseek(f, pos, SEEK_SET);
+		uint64_t ti = ahora();
+		fread(buf, 1, 4096, f);
+		uint32_t ms = ms_entre(ti, ahora());
+		total += ms;
+		if (ms > peor)
+			peor = ms;
+	}
+	fclose(f);
+	snprintf(lineas[2], 96, "Aleatorio 4K: prom %u ms  peor %u ms",
+		(unsigned)(total / ALEATORIAS), (unsigned)peor);
+
+	unsigned seq = ms_lectura ? BLOQUES * 1000 / ms_lectura : 0;
+	const char *veredicto = "SANO";
+	if (seq < 40 || peor > 100)
+		veredicto = "SOSPECHOSO";
+	if (seq < 15 || peor > 500)
+		veredicto = "CRITICO, respalda ya";
+	snprintf(lineas[3], 96, "Veredicto: %s", veredicto);
+	remove("Hdd:\\CrystalDisk360.tmp");
+	for (int i = 0; i < 4; i++)
+		xsdk_log_write("CrystalDisk360: %s", lineas[i]);
 }
 
 static void run(uint32_t width, uint32_t height)
@@ -84,9 +116,9 @@ static void run(uint32_t width, uint32_t height)
 			return;
 		xsdk_gpu_set_target(width, height);
 		xsdk_text_draw(60, 30, 3, 0xFF00E5FF, "CrystalDisk360");
-		xsdk_text_draw(60, 100, 2, 0xFFFFFFFF, "Escaneo rangos nuevos");
-		for (int i = 0; i < total_lineas; i++)
-			xsdk_text_draw(60, 160 + i * 30, 1, 0xFFFFFF00, lineas[i]);
+		xsdk_text_draw(60, 100, 2, 0xFFFFFFFF, "Salud del disco duro");
+		for (int i = 0; i < 4; i++)
+			xsdk_text_draw(60, 180 + i * 50, 2, 0xFFFFFF00, lineas[i]);
 		xsdk_text_draw(60, height - 45, 1, 0xFF808080, "Presiona Back para salir");
 		xsdk_gpu_resolve(address, width, height, CLEAR_ARGB);
 		xsdk_present_end();
