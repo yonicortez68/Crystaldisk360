@@ -70,8 +70,6 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static NTSTATUS ata_comando(uint32_t object, uint8_t features, uint8_t command, uint8_t head, uint8_t *data)
-{
 	static uint16_t swap16(uint16_t v) { return (uint16_t)(v >> 8 | v << 8); }
 static uint32_t swap32(uint32_t v)
 {
