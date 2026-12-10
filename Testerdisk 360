@@ -71,14 +71,14 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static void llena_ata(uint8_t *b)
+static void llena_ata(uint8_t *b, uint16_t length, uint32_t offset)
 {
-	memset(b, 0, 4096);
-	*(uint16_t *)(b + 0) = 36;
+	memset(b, 0, 36 + 512);
+	*(uint16_t *)(b + 0) = length;
 	*(uint16_t *)(b + 2) = 0x0002;
 	*(uint32_t *)(b + 8) = 512;
 	*(uint32_t *)(b + 12) = 10;
-	*(uint32_t *)(b + 16) = 36;
+	*(uint32_t *)(b + 16) = offset;
 	b[21] = 1;
 	b[25] = 0xA0;
 	b[26] = 0xEC;
@@ -91,31 +91,29 @@ static void diag(uint32_t object, int tipo, char *linea, size_t tam)
 	memset(buf_out, 0, 4096);
 	uint32_t returned = 0;
 	NTSTATUS status;
-	const uint8_t *salida = buf_out;
 	if (tipo == 0) {
 		status = IoSynchronousDeviceIoControlRequest(
 			0x70000, object, NULL, 0, buf_out, 64, &returned);
 	} else if (tipo == 1) {
+		llena_ata(buf, 36 + 512, 36);
 		status = IoSynchronousDeviceIoControlRequest(
-			0x7405C, object, NULL, 0, buf_out, 64, &returned);
+			0x4D02C, object, buf, 36 + 512, buf_out, 36 + 512, &returned);
 	} else if (tipo == 2) {
-		llena_ata(buf);
+		llena_ata(buf, 0, 36);
 		status = IoSynchronousDeviceIoControlRequest(
 			0x4D02C, object, buf, 36 + 512, buf_out, 36 + 512, &returned);
 	} else {
-		static uint8_t pila[36 + 512];
-		llena_ata(pila);
+		llena_ata(buf, 36, 0);
 		status = IoSynchronousDeviceIoControlRequest(
-			0x4D02C, object, pila, 36 + 512, pila, 36 + 512, &returned);
-		salida = pila;
+			0x4D02C, object, buf, 36 + 512, buf_out, 36 + 512, &returned);
 	}
 	int datos = 0;
 	for (int i = 0; i < 512; i++)
-		if (salida[36 + i])
+		if (buf_out[36 + i])
 			datos = 1;
 	snprintf(linea, tam, "diag%d st%08X ret%u out %02X%02X%02X%02X datos%d",
 		tipo, (unsigned)status, (unsigned)returned,
-		salida[0], salida[1], salida[2], salida[3], datos);
+		buf_out[0], buf_out[1], buf_out[2], buf_out[3], datos);
 	xsdk_log_write("CrystalDisk360: %s", linea);
 }
 
