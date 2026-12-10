@@ -29,36 +29,48 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static void diag(int n, int offset_regs)
+static void diag(int n, const char *nombre, int tipo)
 {
 	memset(buf, 0, 4096);
-	uint8_t *regs = buf + offset_regs;
-	regs[0] = 0xD0;
-	regs[1] = 1;
-	regs[3] = 0x4F;
-	regs[4] = 0xC2;
-	regs[5] = 0xE0;
-	regs[6] = 0xB0;
+	*(uint16_t *)(buf + 0) = 36;
+	*(uint16_t *)(buf + 2) = 0x0002;
+	*(uint32_t *)(buf + 8) = 512;
+	*(uint32_t *)(buf + 12) = 10;
+	*(uint32_t *)(buf + 16) = 36;
+	uint32_t inlen = 548;
+	uint32_t outlen = 548;
+	if (tipo == 0)
+		*(uint32_t *)(buf + 16) = (uint32_t)(buf + 36);
+	if (tipo == 1) {
+		inlen = 36;
+		outlen = 36;
+		*(uint32_t *)(buf + 16) = (uint32_t)(buf + 512);
+	}
+	if (tipo == 2)
+		*(uint16_t *)(buf + 2) = 0x0001;
+	if (tipo == 3)
+		*(uint16_t *)(buf + 0) = 0;
+	if (tipo == 4)
+		*(uint16_t *)(buf + 2) = 0x0012;
+	if (tipo == 5) {
+		buf[4] = 0;
+		buf[5] = 0;
+		buf[6] = 0;
+		*(uint32_t *)(buf + 12) = 5;
+	}
+	buf[21] = 1;
+	buf[25] = 0xE0;
+	buf[26] = 0xEC;
+	memcpy(buf + 28, buf + 20, 8);
 	uint32_t returned = 0;
 	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
-		0x4D028, objeto_hdd, buf, 548, buf, 548, &returned);
+		0x4D028, objeto_hdd, buf, inlen, buf, outlen, &returned);
 	int nonzero = 0;
-	int primero = -1;
-	for (int i = 0; i < 1024; i++) {
-		if (buf[i]) {
+	for (int i = 36; i < 1024; i++)
+		if (buf[i])
 			nonzero++;
-			if (primero < 0 && i >= offset_regs + 8)
-				primero = i;
-		}
-	}
-	snprintf(lineas[n], 96, "%d regs@%d st%08X ret%u nonzero%d primero%d",
-		n, offset_regs, (unsigned)status, (unsigned)returned, nonzero, primero);
-	if (primero >= 0)
-		snprintf(lineas[n + 4], 96, "  %02X %02X %02X %02X %02X %02X %02X %02X",
-			buf[primero], buf[primero + 1], buf[primero + 2], buf[primero + 3],
-			buf[primero + 4], buf[primero + 5], buf[primero + 6], buf[primero + 7]);
-	else
-		snprintf(lineas[n + 4], 96, "  sin datos nuevos");
+	snprintf(lineas[n], 96, "%d %-10s st%08X ret%u nz%d err%02X est%02X",
+		n, nombre, (unsigned)status, (unsigned)returned, nonzero, buf[28], buf[34]);
 	xsdk_log_write("CrystalDisk360: %s", lineas[n]);
 }
 
@@ -68,10 +80,12 @@ static void bateria(void)
 	if (!buf)
 		return;
 	abrir("\\Device\\Harddisk0\\Partition0", &objeto_hdd);
-	diag(0, 0);
-	diag(1, 8);
-	diag(2, 16);
-	diag(3, 4);
+	diag(0, "PUNTERO", 0);
+	diag(1, "CORTO+PTR", 1);
+	diag(2, "FLAG 1", 2);
+	diag(3, "LENGTH 0", 3);
+	diag(4, "FLAG DMA", 4);
+	diag(5, "TIMEOUT 5", 5);
 }
 
 static void run(uint32_t width, uint32_t height)
@@ -86,8 +100,8 @@ static void run(uint32_t width, uint32_t height)
 			return;
 		xsdk_gpu_set_target(width, height);
 		xsdk_text_draw(60, 30, 3, 0xFF00E5FF, "CrystalDisk360");
-		xsdk_text_draw(60, 100, 2, 0xFFFFFFFF, "4D028 offsets SMART");
-		for (int i = 0; i < 8; i++)
+		xsdk_text_draw(60, 100, 2, 0xFFFFFFFF, "4D028 variantes IDENTIFY");
+		for (int i = 0; i < 6; i++)
 			xsdk_text_draw(60, 160 + i * 30, 1, 0xFFFFFF00, lineas[i]);
 		xsdk_text_draw(60, height - 45, 1, 0xFF808080, "Presiona Back para salir");
 		xsdk_gpu_resolve(address, width, height, CLEAR_ARGB);
