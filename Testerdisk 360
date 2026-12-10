@@ -24,10 +24,10 @@ static char linea_nombre[64] = "Disco: buscando...";
 static char linea_total[64] = "Capacidad: --";
 static char linea_libre[64] = "Libre: --";
 static char linea_uso[64] = "Uso: --";
-static char linea_smart1[96] = "ruta0: --";
-static char linea_smart2[96] = "ruta1: --";
-static char linea_horas[96] = "ruta2: --";
-static char linea_temp[96] = "ruta3: --";
+static char linea_smart1[96] = "diag0: --";
+static char linea_smart2[96] = "diag1: --";
+static char linea_horas[96] = "diag2: --";
+static char linea_temp[96] = "diag3: --";
 
 static uint8_t *buf;
 
@@ -70,36 +70,51 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static void diag_ruta(const char *path, int ruta, char *linea, size_t tam)
+static void pon16le(uint8_t *p, uint16_t v)
 {
-	uint32_t object = 0;
-	NTSTATUS status = abrir(path, &object);
-	if (!NT_SUCCESS(status) || !object) {
-		snprintf(linea, tam, "ruta%d noabrio %08X", ruta, (unsigned)status);
-		return;
-	}
+	p[0] = (uint8_t)v;
+	p[1] = (uint8_t)(v >> 8);
+}
+
+static void pon32le(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t)v;
+	p[1] = (uint8_t)(v >> 8);
+	p[2] = (uint8_t)(v >> 16);
+	p[3] = (uint8_t)(v >> 24);
+}
+
+static void diag(uint32_t object, int tipo, char *linea, size_t tam)
+{
 	memset(buf, 0, 4096);
-	*(uint16_t *)(buf + 0) = 36;
-	*(uint16_t *)(buf + 2) = 0x0002;
-	*(uint32_t *)(buf + 8) = 512;
-	*(uint32_t *)(buf + 12) = 10;
-	*(uint32_t *)(buf + 16) = 36;
-	uint8_t *task = buf + 20;
+	if (tipo == 0 || tipo == 2) {
+		pon16le(buf + 0, 36);
+		pon16le(buf + 2, 0x0002);
+		pon32le(buf + 8, 512);
+		pon32le(buf + 12, 10);
+		pon32le(buf + 16, 36);
+	} else {
+		*(uint16_t *)(buf + 0) = 36;
+		*(uint16_t *)(buf + 2) = 0x0002;
+		*(uint32_t *)(buf + 8) = 512;
+		*(uint32_t *)(buf + 12) = 10;
+		*(uint32_t *)(buf + 16) = 36;
+	}
+	uint8_t *task = buf + ((tipo >= 2) ? 28 : 20);
 	task[1] = 1;
 	task[5] = 0xA0;
 	task[6] = 0xEC;
-	memcpy(buf + 28, task, 8);
 	uint32_t returned = 0;
-	status = IoSynchronousDeviceIoControlRequest(
+	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
 		0x4D02C, object, buf, 36 + 512, buf, 36 + 512, &returned);
 	int datos = 0;
 	for (int i = 0; i < 512; i++)
 		if (buf[36 + i])
 			datos = 1;
-	snprintf(linea, tam, "ruta%d st%08X ret%u err%02X est%02X datos%d",
-		ruta, (unsigned)status, (unsigned)returned, buf[28], buf[34], datos);
-	xsdk_log_write("CrystalDisk360: %s %s", path, linea);
-	(void)ObDereferenceObject(object);
+	snprintf(linea, tam, "diag%d st%08X ret%u b20 %02X%02X b28 %02X%02X datos%d",
+		tipo, (unsigned)status, (unsigned)returned,
+		buf[20], buf[26], buf[28], buf[34], datos);
+	xsdk_log_write("CrystalDisk360: %s", linea);
 }
 
 static void probar_smart(void)
@@ -109,10 +124,17 @@ static void probar_smart(void)
 		snprintf(linea_smart1, sizeof linea_smart1, "Sin memoria fisica");
 		return;
 	}
-	diag_ruta("\\Device\\Harddisk0\\Partition0", 0, linea_smart1, sizeof linea_smart1);
-	diag_ruta("\\Device\\Harddisk0\\Partition1", 1, linea_smart2, sizeof linea_smart2);
-	diag_ruta("\\Device\\Harddisk0\\Partition2", 2, linea_horas, sizeof linea_horas);
-	diag_ruta("\\Device\\Harddisk0\\SystemPartition", 3, linea_temp, sizeof linea_temp);
+	uint32_t object = 0;
+	NTSTATUS status = abrir("\\Device\\Harddisk0\\Partition1", &object);
+	if (!NT_SUCCESS(status) || !object) {
+		snprintf(linea_smart1, sizeof linea_smart1, "No abrio: 0x%08X", (unsigned)status);
+		return;
+	}
+	diag(object, 0, linea_smart1, sizeof linea_smart1);
+	diag(object, 1, linea_smart2, sizeof linea_smart2);
+	diag(object, 2, linea_horas, sizeof linea_horas);
+	diag(object, 3, linea_temp, sizeof linea_temp);
+	(void)ObDereferenceObject(object);
 }
 
 static void run(uint32_t width, uint32_t height)
