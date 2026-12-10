@@ -30,6 +30,7 @@ static char linea_horas[96] = "diag2: --";
 static char linea_temp[96] = "diag3: --";
 
 static uint8_t *buf;
+static uint8_t *buf_out;
 
 static void leer_disco(void)
 {
@@ -70,57 +71,59 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static void pon16le(uint8_t *p, uint16_t v)
+static void llena_ata(uint8_t *b)
 {
-	p[0] = (uint8_t)v;
-	p[1] = (uint8_t)(v >> 8);
-}
-
-static void pon32le(uint8_t *p, uint32_t v)
-{
-	p[0] = (uint8_t)v;
-	p[1] = (uint8_t)(v >> 8);
-	p[2] = (uint8_t)(v >> 16);
-	p[3] = (uint8_t)(v >> 24);
+	memset(b, 0, 4096);
+	*(uint16_t *)(b + 0) = 36;
+	*(uint16_t *)(b + 2) = 0x0002;
+	*(uint32_t *)(b + 8) = 512;
+	*(uint32_t *)(b + 12) = 10;
+	*(uint32_t *)(b + 16) = 36;
+	b[21] = 1;
+	b[25] = 0xA0;
+	b[26] = 0xEC;
+	memcpy(b + 28, b + 20, 8);
 }
 
 static void diag(uint32_t object, int tipo, char *linea, size_t tam)
 {
 	memset(buf, 0, 4096);
-	if (tipo == 0 || tipo == 2) {
-		pon16le(buf + 0, 36);
-		pon16le(buf + 2, 0x0002);
-		pon32le(buf + 8, 512);
-		pon32le(buf + 12, 10);
-		pon32le(buf + 16, 36);
-	} else {
-		*(uint16_t *)(buf + 0) = 36;
-		*(uint16_t *)(buf + 2) = 0x0002;
-		*(uint32_t *)(buf + 8) = 512;
-		*(uint32_t *)(buf + 12) = 10;
-		*(uint32_t *)(buf + 16) = 36;
-	}
-	uint8_t *task = buf + ((tipo >= 2) ? 28 : 20);
-	task[1] = 1;
-	task[5] = 0xA0;
-	task[6] = 0xEC;
+	memset(buf_out, 0, 4096);
 	uint32_t returned = 0;
-	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
-		0x4D02C, object, buf, 36 + 512, buf, 36 + 512, &returned);
+	NTSTATUS status;
+	const uint8_t *salida = buf_out;
+	if (tipo == 0) {
+		status = IoSynchronousDeviceIoControlRequest(
+			0x70000, object, NULL, 0, buf_out, 64, &returned);
+	} else if (tipo == 1) {
+		status = IoSynchronousDeviceIoControlRequest(
+			0x7405C, object, NULL, 0, buf_out, 64, &returned);
+	} else if (tipo == 2) {
+		llena_ata(buf);
+		status = IoSynchronousDeviceIoControlRequest(
+			0x4D02C, object, buf, 36 + 512, buf_out, 36 + 512, &returned);
+	} else {
+		static uint8_t pila[36 + 512];
+		llena_ata(pila);
+		status = IoSynchronousDeviceIoControlRequest(
+			0x4D02C, object, pila, 36 + 512, pila, 36 + 512, &returned);
+		salida = pila;
+	}
 	int datos = 0;
 	for (int i = 0; i < 512; i++)
-		if (buf[36 + i])
+		if (salida[36 + i])
 			datos = 1;
-	snprintf(linea, tam, "diag%d st%08X ret%u b20 %02X%02X b28 %02X%02X datos%d",
+	snprintf(linea, tam, "diag%d st%08X ret%u out %02X%02X%02X%02X datos%d",
 		tipo, (unsigned)status, (unsigned)returned,
-		buf[20], buf[26], buf[28], buf[34], datos);
+		salida[0], salida[1], salida[2], salida[3], datos);
 	xsdk_log_write("CrystalDisk360: %s", linea);
 }
 
 static void probar_smart(void)
 {
 	buf = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
-	if (!buf) {
+	buf_out = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
+	if (!buf || !buf_out) {
 		snprintf(linea_smart1, sizeof linea_smart1, "Sin memoria fisica");
 		return;
 	}
