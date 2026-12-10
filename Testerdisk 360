@@ -15,12 +15,12 @@ enum {
 	SWAP_INTERVAL = 1,
 	BEGIN_TIMEOUT_MS = 5000,
 	CLEAR_ARGB = 0xFF101820,
-	LINEAS = 14,
+	LINEAS = 12,
 };
 
 static char lineas[LINEAS][96];
-static int total_lineas;
 static uint8_t *buf;
+static uint32_t objeto_hdd;
 
 static NTSTATUS abrir(const char *path, uint32_t *object)
 {
@@ -29,32 +29,41 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static void anotar(const char *texto)
+static int hay_datos(int desde, int hasta)
 {
-	if (total_lineas < (int)LINEAS)
-		snprintf(lineas[total_lineas++], 96, "%s", texto);
-	xsdk_log_write("CrystalDisk360: %s", texto);
+	for (int i = desde; i < hasta; i++)
+		if (buf[i])
+			return 1;
+	return 0;
 }
 
-static void escanear(const char *nombre, uint32_t objeto, uint32_t base)
+static void diag(int n, const char *nombre, uint8_t comando, uint8_t features)
 {
-	char texto[96];
-	int encontrados = 0;
-	for (uint32_t codigo = base; codigo < base + 0x100; codigo += 4) {
-		memset(buf, 0, 4096);
-		uint32_t returned = 0;
-		NTSTATUS status = IoSynchronousDeviceIoControlRequest(
-			codigo, objeto, buf, 548, buf, 548, &returned);
-		if (status == (NTSTATUS)0xC0000010)
-			continue;
-		encontrados++;
-		snprintf(texto, sizeof texto, "%s %05X st%08X ret%u",
-			nombre, (unsigned)codigo, (unsigned)status, (unsigned)returned);
-		anotar(texto);
+	memset(buf, 0, 4096);
+	if (comando) {
+		*(uint16_t *)(buf + 0) = 36;
+		*(uint16_t *)(buf + 2) = 0x0002;
+		*(uint32_t *)(buf + 8) = 512;
+		*(uint32_t *)(buf + 12) = 10;
+		*(uint32_t *)(buf + 16) = 36;
+		buf[20] = features;
+		buf[21] = 1;
+		buf[23] = 0x4F;
+		buf[24] = 0xC2;
+		buf[25] = 0xE0;
+		buf[26] = comando;
+		memcpy(buf + 28, buf + 20, 8);
 	}
-	snprintf(texto, sizeof texto, "%s base %05X: %d reconocidos",
-		nombre, (unsigned)base, encontrados);
-	anotar(texto);
+	uint32_t returned = 0;
+	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
+		0x4D028, objeto_hdd, buf, 548, buf, 548, &returned);
+	snprintf(lineas[n], 96, "%d %-10s st%08X ret%u datos%d err%02X est%02X",
+		n, nombre, (unsigned)status, (unsigned)returned,
+		hay_datos(36, 548), buf[28], buf[34]);
+	snprintf(lineas[n + 4], 96, "  %02X %02X %02X %02X %02X %02X %02X %02X  %02X %02X %02X %02X",
+		buf[36], buf[37], buf[38], buf[39], buf[40], buf[41], buf[42], buf[43],
+		buf[44], buf[45], buf[46], buf[47]);
+	xsdk_log_write("CrystalDisk360: %s", lineas[n]);
 }
 
 static void bateria(void)
@@ -62,14 +71,11 @@ static void bateria(void)
 	buf = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
 	if (!buf)
 		return;
-	uint32_t hdd = 0;
-	uint32_t dvd = 0;
-	abrir("\\Device\\Harddisk0\\Partition0", &hdd);
-	abrir("\\Device\\Cdrom0", &dvd);
-	escanear("HDD", hdd, 0x4D000);
-	escanear("HDD", hdd, 0x70000);
-	escanear("DVD", dvd, 0x4D000);
-	escanear("DVD", dvd, 0x24000);
+	abrir("\\Device\\Harddisk0\\Partition0", &objeto_hdd);
+	diag(0, "CEROS", 0, 0);
+	diag(1, "IDENTIFY", 0xEC, 0);
+	diag(2, "SMART D0", 0xB0, 0xD0);
+	diag(3, "SMART D8", 0xB0, 0xD8);
 }
 
 static void run(uint32_t width, uint32_t height)
@@ -84,8 +90,8 @@ static void run(uint32_t width, uint32_t height)
 			return;
 		xsdk_gpu_set_target(width, height);
 		xsdk_text_draw(60, 30, 3, 0xFF00E5FF, "CrystalDisk360");
-		xsdk_text_draw(60, 100, 2, 0xFFFFFFFF, "IOCTL reconocidos");
-		for (int i = 0; i < total_lineas; i++)
+		xsdk_text_draw(60, 100, 2, 0xFFFFFFFF, "Pass-through 4D028");
+		for (int i = 0; i < 8; i++)
 			xsdk_text_draw(60, 160 + i * 30, 1, 0xFFFFFF00, lineas[i]);
 		xsdk_text_draw(60, height - 45, 1, 0xFF808080, "Presiona Back para salir");
 		xsdk_gpu_resolve(address, width, height, CLEAR_ARGB);
