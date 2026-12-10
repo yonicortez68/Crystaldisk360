@@ -26,7 +26,7 @@ jobs:
           make -j$(nproc)
           make samples SAMPLES=hello
           echo "=== API KERNEL ==="
-          grep -ni "disk\|sata\|ata\|smart" include/xsdk/kernel.h | head -n 60
+          sed -n '420,450p;620,650p' include/xsdk/kernel.h
       - name: subir artefacto 
         uses: actions/upload-artifact@v4
         with:
