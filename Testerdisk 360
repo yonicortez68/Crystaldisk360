@@ -73,37 +73,47 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 static void diag(uint32_t object, int tipo, char *linea, size_t tam)
 {
 	memset(buf, 0, 4096);
-	uint16_t length = 36;
-	uint32_t offset = 36;
-	uint32_t inlen = 36 + 512;
+	uint16_t flags = 0x0002;
+	uint8_t features = 0;
+	uint8_t command = 0xEC;
+	uint32_t transfer = 512;
 	if (tipo == 0)
-		length = 36 + 512;
+		flags = 0x0012;
 	if (tipo == 1)
-		length = 0;
-	if (tipo == 2)
-		offset = 0;
-	if (tipo == 3) {
-		length = 36 + 512;
-		inlen = 36;
+		command = 0x20;
+	if (tipo == 2) {
+		command = 0xC8;
+		flags = 0x0012;
 	}
-	*(uint16_t *)(buf + 0) = length;
-	*(uint16_t *)(buf + 2) = 0x0002;
-	*(uint32_t *)(buf + 8) = 512;
+	if (tipo == 3) {
+		command = 0xB0;
+		features = 0xD8;
+		flags = 0;
+		transfer = 0;
+	}
+	*(uint16_t *)(buf + 0) = 36;
+	*(uint16_t *)(buf + 2) = flags;
+	*(uint32_t *)(buf + 8) = transfer;
 	*(uint32_t *)(buf + 12) = 10;
-	*(uint32_t *)(buf + 16) = offset;
+	*(uint32_t *)(buf + 16) = 36;
+	buf[20] = features;
 	buf[21] = 1;
-	buf[25] = 0xA0;
-	buf[26] = 0xEC;
+	if (command == 0xB0) {
+		buf[23] = 0x4F;
+		buf[24] = 0xC2;
+	}
+	buf[25] = 0xE0;
+	buf[26] = command;
 	memcpy(buf + 28, buf + 20, 8);
 	uint32_t returned = 0;
 	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
-		0x4D02C, object, buf, inlen, buf, 36 + 512, &returned);
+		0x4D02C, object, buf, 36 + 512, buf, 36 + 512, &returned);
 	int datos = 0;
 	for (int i = 0; i < 512; i++)
 		if (buf[36 + i])
 			datos = 1;
-	snprintf(linea, tam, "diag%d st%08X ret%u err%02X est%02X datos%d",
-		tipo, (unsigned)status, (unsigned)returned, buf[28], buf[34], datos);
+	snprintf(linea, tam, "diag%d cmd%02X st%08X ret%u err%02X est%02X datos%d",
+		tipo, command, (unsigned)status, (unsigned)returned, buf[28], buf[34], datos);
 	xsdk_log_write("CrystalDisk360: %s", linea);
 }
 
