@@ -20,7 +20,7 @@ enum {
 	BLOQUE = 1024 * 1024,
 	TRAMO = 64,
 	POR_ARCHIVO = 256,
-	MARGEN = 130,
+	MARGEN = 55,
 	C_TITULO = 0xFF00E5FF,
 	C_TEXTO = 0xFFF0F0F0,
 	C_GRIS = 0xFF808890,
@@ -81,14 +81,14 @@ static void dibujar(const char *titulo, const char *fase, int porcentaje)
 	if (!NT_SUCCESS(xsdk_present_begin(&address, BEGIN_TIMEOUT_MS)))
 		return;
 	xsdk_gpu_set_target(g_width, g_height);
-	xsdk_text_draw(MARGEN, 40, 3, C_TITULO, "CrystalDisk360");
-	xsdk_text_draw(MARGEN, 105, 1, C_GRIS, "Salud de tu disco duro");
-	xsdk_text_draw(MARGEN, 135, 1, C_GRIS, "------------------------------");
-	xsdk_text_draw(MARGEN, 165, 2, C_TEXTO, titulo);
-	int y = 230;
+	xsdk_text_draw(MARGEN, 15, 3, C_TITULO, "CrystalDisk360");
+	xsdk_text_draw(MARGEN, 78, 1, C_GRIS, "Salud de tu disco duro");
+	xsdk_text_draw(MARGEN, 102, 1, C_GRIS, "------------------------------");
+	xsdk_text_draw(MARGEN, 125, 2, C_TEXTO, titulo);
+	int y = 180;
 	for (int i = 0; i < total_lineas; i++) {
 		xsdk_text_draw(MARGEN, y, escalas[i], colores[i], lineas[i]);
-		y += escalas[i] == 2 ? 44 : 30;
+		y += escalas[i] == 2 ? 38 : 24;
 	}
 	if (porcentaje >= 0) {
 		char barra[24];
@@ -101,7 +101,7 @@ static void dibujar(const char *titulo, const char *fase, int porcentaje)
 		char texto[96];
 		snprintf(texto, sizeof texto, "%s %s %d%%", fase, barra, porcentaje);
 		xsdk_text_draw(MARGEN, y, 1, C_VERDE, texto);
-		xsdk_text_draw(MARGEN, (int)g_height - 70, 1, C_GRIS, "B: cancelar");
+		xsdk_text_draw(MARGEN, (int)g_height - 130, 1, C_GRIS, "B: cancelar");
 	}
 	xsdk_gpu_resolve(address, g_width, g_height, CLEAR_ARGB);
 	xsdk_present_end();
