@@ -32,6 +32,7 @@ static char linea_temp[64] = "Temperatura: -- C";
 static uint8_t *buf;
 static uint32_t objeto_bueno;
 static uint32_t ioctl_bueno;
+static int desplazamiento_datos = 36;
 
 static void leer_disco(void)
 {
@@ -94,9 +95,32 @@ static NTSTATUS ata(uint32_t object, uint32_t ioctl, uint8_t features, uint8_t c
 		ioctl, object, buf, 36 + 512, buf, 36 + 512, &returned);
 	xsdk_log_write("CrystalDisk360: ATA cmd %02X ioctl %05X = 0x%08X returned %u",
 		command, (unsigned)ioctl, (unsigned)status, (unsigned)returned);
-	if (NT_SUCCESS(status))
-		memcpy(data, buf + 36, 512);
+	if (NT_SUCCESS(status) && data)
+		memcpy(data, buf + desplazamiento_datos, 512);
 	return status;
+}
+
+// Busca texto legible en el buffer; regresa posicion o -1.
+static int buscar_texto(char *destino, uint32_t largo)
+{
+	int mejor_pos = -1;
+	int mejor_len = 0;
+	for (int i = 0; i < 36 + 512; i++) {
+		int len = 0;
+		while (i + len < 36 + 512 && buf[i + len] >= 32 && buf[i + len] < 127)
+			len++;
+		if (len > mejor_len) {
+			mejor_len = len;
+			mejor_pos = i;
+		}
+		i += len;
+	}
+	if (mejor_len < 8)
+		return -1;
+	uint32_t copiar = (uint32_t)mejor_len < largo - 1 ? (uint32_t)mejor_len : largo - 1;
+	memcpy(destino, buf + mejor_pos, copiar);
+	destino[copiar] = 0;
+	return mejor_pos;
 }
 
 static void texto_identify(const uint8_t *data, uint32_t offset, uint32_t largo, char *destino)
@@ -122,25 +146,30 @@ static void probar_smart(void)
 		"\\Device\\Harddisk0\\Partition0",
 		"\\Device\\Harddisk0",
 		"\\Device\\Harddisk0\\Partition1",
-		"\\Device\\Harddisk1\\Partition0",
 	};
-	static const uint32_t ioctls[] = { 0x4D02C, 0x4D028, 0x4D030 };
+	static const uint32_t ioctls[] = { 0x4D020, 0x4D024, 0x4D028, 0x4D02C, 0x4D030, 0x4D034, 0x4D038 };
 	char resumen[96] = "";
-	for (uint32_t r = 0; r < 4 && !objeto_bueno; r++) {
+	char hallazgo[64] = "";
+	for (uint32_t r = 0; r < 3 && !objeto_bueno; r++) {
 		uint32_t object = 0;
 		NTSTATUS status = abrir(rutas[r], &object);
-		if (!NT_SUCCESS(status) || !object) {
-			snprintf(resumen + strlen(resumen), sizeof resumen - strlen(resumen),
-				" r%u:abre%03X", (unsigned)r, (unsigned)(status & 0xFFF));
+		if (!NT_SUCCESS(status) || !object)
 			continue;
-		}
-		for (uint32_t i = 0; i < 3; i++) {
-			status = ata(object, ioctls[i], 0, 0xEC, data);
+		for (uint32_t i = 0; i < 7; i++) {
+			status = ata(object, ioctls[i], 0, 0xEC, NULL);
 			snprintf(resumen + strlen(resumen), sizeof resumen - strlen(resumen),
-				" r%ui%u:%03X", (unsigned)r, (unsigned)i, (unsigned)(status & 0xFFF));
-			if (NT_SUCCESS(status)) {
+				" %u%u:%03X", (unsigned)r, (unsigned)i, (unsigned)(status & 0xFFF));
+			if (!NT_SUCCESS(status))
+				continue;
+			char texto[48] = "";
+			int pos = buscar_texto(texto, sizeof texto);
+			if (pos >= 0) {
 				objeto_bueno = object;
 				ioctl_bueno = ioctls[i];
+				desplazamiento_datos = pos > 54 ? pos - 54 : 36;
+				snprintf(hallazgo, sizeof hallazgo, "r%u ioctl %05X pos %d: %s",
+					(unsigned)r, (unsigned)ioctls[i], pos, texto);
+				memcpy(data, buf + desplazamiento_datos, 512);
 				break;
 			}
 		}
@@ -148,7 +177,7 @@ static void probar_smart(void)
 			(void)ObDereferenceObject(object);
 	}
 	if (!objeto_bueno) {
-		snprintf(linea_smart1, sizeof linea_smart1, "IDENTIFY no jalo");
+		snprintf(linea_smart1, sizeof linea_smart1, "Sin datos en ningun ioctl");
 		snprintf(linea_smart2, sizeof linea_smart2, "%s", resumen);
 		return;
 	}
@@ -158,7 +187,7 @@ static void probar_smart(void)
 	texto_identify(data, 54, 40, modelo);
 	texto_identify(data, 20, 20, serie);
 	snprintf(linea_smart1, sizeof linea_smart1, "Modelo: %s", modelo);
-	snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s ioctl %05X", serie, (unsigned)ioctl_bueno);
+	snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s %s", serie, hallazgo);
 
 	NTSTATUS status = ata(objeto_bueno, ioctl_bueno, 0xD0, 0xB0, data);
 	(void)ObDereferenceObject(objeto_bueno);
