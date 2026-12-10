@@ -29,9 +29,8 @@ static char linea_smart2[64] = "Serie: --";
 static char linea_horas[64] = "Horas encendido: --";
 static char linea_temp[64] = "Temperatura: -- C";
 
-static uint8_t pool_entrada[36 + 512 + 2048];
-static uint8_t pool_salida[36 + 512 + 2048];
-static int recorrido_bueno = -1;
+static uint8_t *buf_entrada;
+static uint8_t *buf_salida;
 
 static void leer_disco(void)
 {
@@ -72,18 +71,18 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static NTSTATUS ata_en(uint32_t object, int recorrido, uint8_t features, uint8_t command, uint8_t *data)
+static NTSTATUS ata_fisico(uint32_t object, int junto, uint8_t features, uint8_t command, uint8_t *data)
 {
-	uint8_t *entrada = pool_entrada + recorrido;
-	uint8_t *salida = pool_salida + recorrido;
-	memset(entrada, 0, 36 + 512);
-	memset(salida, 0, 36 + 512);
-	*(uint16_t *)(entrada + 0) = 36;
-	*(uint16_t *)(entrada + 2) = 0x0002;
-	*(uint32_t *)(entrada + 8) = 512;
-	*(uint32_t *)(entrada + 12) = 10;
-	*(uint32_t *)(entrada + 16) = 36;
-	uint8_t *task = entrada + 28;
+	uint8_t *salida = junto ? buf_entrada : buf_salida;
+	memset(buf_entrada, 0, 36 + 512);
+	if (!junto)
+		memset(buf_salida, 0, 36 + 512);
+	*(uint16_t *)(buf_entrada + 0) = 36;
+	*(uint16_t *)(buf_entrada + 2) = 0x0002;
+	*(uint32_t *)(buf_entrada + 8) = 512;
+	*(uint32_t *)(buf_entrada + 12) = 10;
+	*(uint32_t *)(buf_entrada + 16) = 36;
+	uint8_t *task = buf_entrada + 28;
 	task[0] = features;
 	task[1] = 1;
 	if (command == 0xB0) {
@@ -94,7 +93,9 @@ static NTSTATUS ata_en(uint32_t object, int recorrido, uint8_t features, uint8_t
 	task[6] = command;
 	uint32_t returned = 0;
 	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
-		0x4D02C, object, entrada, 36 + 512, salida, 36 + 512, &returned);
+		0x4D02C, object, buf_entrada, 36 + 512, salida, 36 + 512, &returned);
+	xsdk_log_write("CrystalDisk360: ATA cmd %02X junto %d = 0x%08X returned %u",
+		command, junto, (unsigned)status, (unsigned)returned);
 	if (NT_SUCCESS(status))
 		memcpy(data, salida + 36, 512);
 	return status;
@@ -114,6 +115,12 @@ static void texto_identify(const uint8_t *data, uint32_t offset, uint32_t largo,
 static void probar_smart(void)
 {
 	static uint8_t data[512];
+	buf_entrada = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
+	buf_salida = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
+	if (!buf_entrada || !buf_salida) {
+		snprintf(linea_smart1, sizeof linea_smart1, "Sin memoria fisica %p %p", buf_entrada, buf_salida);
+		return;
+	}
 	uint32_t object = 0;
 	NTSTATUS status = abrir("\\Device\\Harddisk0\\Partition0", &object);
 	if (!NT_SUCCESS(status) || !object) {
@@ -121,22 +128,16 @@ static void probar_smart(void)
 		return;
 	}
 
-	// Buscar el recorrido de memoria que el driver acepta.
-	status = 0xC000000D;
-	for (int recorrido = 0; recorrido <= 2048; recorrido += 16) {
-		status = ata_en(object, recorrido, 0, 0xEC, data);
-		if (NT_SUCCESS(status)) {
-			recorrido_bueno = recorrido;
-			break;
-		}
+	int junto = 0;
+	status = ata_fisico(object, 0, 0, 0xEC, data);
+	if (!NT_SUCCESS(status)) {
+		junto = 1;
+		status = ata_fisico(object, 1, 0, 0xEC, data);
 	}
-	xsdk_log_write("CrystalDisk360: recorrido bueno %d status 0x%08X in %p out %p",
-		recorrido_bueno, (unsigned)status, pool_entrada, pool_salida);
-
-	if (recorrido_bueno < 0) {
-		snprintf(linea_smart1, sizeof linea_smart1, "IDENTIFY: 0x%08X en todo", (unsigned)status);
+	if (!NT_SUCCESS(status)) {
+		snprintf(linea_smart1, sizeof linea_smart1, "IDENTIFY fisico: 0x%08X", (unsigned)status);
 		snprintf(linea_smart2, sizeof linea_smart2, "in %08X out %08X",
-			(unsigned)(uint32_t)pool_entrada, (unsigned)(uint32_t)pool_salida);
+			(unsigned)(uint32_t)buf_entrada, (unsigned)(uint32_t)buf_salida);
 		(void)ObDereferenceObject(object);
 		return;
 	}
@@ -146,9 +147,9 @@ static void probar_smart(void)
 	texto_identify(data, 54, 40, modelo);
 	texto_identify(data, 20, 20, serie);
 	snprintf(linea_smart1, sizeof linea_smart1, "Modelo: %s", modelo);
-	snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s (rec %d)", serie, recorrido_bueno);
+	snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s (junto %d)", serie, junto);
 
-	status = ata_en(object, recorrido_bueno, 0xD0, 0xB0, data);
+	status = ata_fisico(object, junto, 0xD0, 0xB0, data);
 	(void)ObDereferenceObject(object);
 	if (!NT_SUCCESS(status)) {
 		snprintf(linea_horas, sizeof linea_horas, "SMART READ: 0x%08X", (unsigned)status);
