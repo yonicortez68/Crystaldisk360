@@ -24,13 +24,14 @@ static char linea_nombre[64] = "Disco: buscando...";
 static char linea_total[64] = "Capacidad: --";
 static char linea_libre[64] = "Libre: --";
 static char linea_uso[64] = "Uso: --";
-static char linea_smart1[64] = "Modelo: --";
-static char linea_smart2[64] = "Serie: --";
+static char linea_smart1[80] = "Modelo: --";
+static char linea_smart2[80] = "Serie: --";
 static char linea_horas[64] = "Horas encendido: --";
 static char linea_temp[64] = "Temperatura: -- C";
 
 static uint8_t *buf_entrada;
 static uint8_t *buf_salida;
+static int combo_bueno = -1;
 
 static void leer_disco(void)
 {
@@ -71,14 +72,15 @@ static NTSTATUS abrir(const char *path, uint32_t *object)
 	return ObReferenceObjectByName(&name, 0, IoDeviceObjectType, NULL, object);
 }
 
-static NTSTATUS ata_fisico(uint32_t object, int junto, uint8_t features, uint8_t command, uint8_t *data)
+// combo: bit0 junto, bit1 entrada corta (36), bit2 flags 3
+static NTSTATUS ata_combo(uint32_t object, int combo, uint8_t features, uint8_t command, uint8_t *data)
 {
-	uint8_t *salida = junto ? buf_entrada : buf_salida;
+	uint8_t *salida = combo & 1 ? buf_entrada : buf_salida;
 	memset(buf_entrada, 0, 36 + 512);
-	if (!junto)
+	if (!(combo & 1))
 		memset(buf_salida, 0, 36 + 512);
 	*(uint16_t *)(buf_entrada + 0) = 36;
-	*(uint16_t *)(buf_entrada + 2) = 0x0002;
+	*(uint16_t *)(buf_entrada + 2) = combo & 4 ? 0x0003 : 0x0002;
 	*(uint32_t *)(buf_entrada + 8) = 512;
 	*(uint32_t *)(buf_entrada + 12) = 10;
 	*(uint32_t *)(buf_entrada + 16) = 36;
@@ -92,10 +94,11 @@ static NTSTATUS ata_fisico(uint32_t object, int junto, uint8_t features, uint8_t
 	task[5] = 0xA0;
 	task[6] = command;
 	uint32_t returned = 0;
+	uint32_t entrada_len = combo & 2 ? 36 : 36 + 512;
 	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
-		0x4D02C, object, buf_entrada, 36 + 512, salida, 36 + 512, &returned);
-	xsdk_log_write("CrystalDisk360: ATA cmd %02X junto %d = 0x%08X returned %u",
-		command, junto, (unsigned)status, (unsigned)returned);
+		0x4D02C, object, buf_entrada, entrada_len, salida, 36 + 512, &returned);
+	xsdk_log_write("CrystalDisk360: ATA cmd %02X combo %d = 0x%08X returned %u",
+		command, combo, (unsigned)status, (unsigned)returned);
 	if (NT_SUCCESS(status))
 		memcpy(data, salida + 36, 512);
 	return status;
@@ -118,7 +121,7 @@ static void probar_smart(void)
 	buf_entrada = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
 	buf_salida = MmAllocatePhysicalMemoryEx(0, 4096, PAGE_READWRITE, 0, UINT32_MAX, 0);
 	if (!buf_entrada || !buf_salida) {
-		snprintf(linea_smart1, sizeof linea_smart1, "Sin memoria fisica %p %p", buf_entrada, buf_salida);
+		snprintf(linea_smart1, sizeof linea_smart1, "Sin memoria fisica");
 		return;
 	}
 	uint32_t object = 0;
@@ -128,16 +131,19 @@ static void probar_smart(void)
 		return;
 	}
 
-	int junto = 0;
-	status = ata_fisico(object, 0, 0, 0xEC, data);
-	if (!NT_SUCCESS(status)) {
-		junto = 1;
-		status = ata_fisico(object, 1, 0, 0xEC, data);
+	char resumen[80] = "combos:";
+	for (int combo = 0; combo < 8; combo++) {
+		status = ata_combo(object, combo, 0, 0xEC, data);
+		snprintf(resumen + strlen(resumen), sizeof resumen - strlen(resumen),
+			" %d:%03X", combo, (unsigned)(status & 0xFFF));
+		if (NT_SUCCESS(status)) {
+			combo_bueno = combo;
+			break;
+		}
 	}
-	if (!NT_SUCCESS(status)) {
-		snprintf(linea_smart1, sizeof linea_smart1, "IDENTIFY fisico: 0x%08X", (unsigned)status);
-		snprintf(linea_smart2, sizeof linea_smart2, "in %08X out %08X",
-			(unsigned)(uint32_t)buf_entrada, (unsigned)(uint32_t)buf_salida);
+	if (combo_bueno < 0) {
+		snprintf(linea_smart1, sizeof linea_smart1, "IDENTIFY no jalo");
+		snprintf(linea_smart2, sizeof linea_smart2, "%s", resumen);
 		(void)ObDereferenceObject(object);
 		return;
 	}
@@ -147,9 +153,9 @@ static void probar_smart(void)
 	texto_identify(data, 54, 40, modelo);
 	texto_identify(data, 20, 20, serie);
 	snprintf(linea_smart1, sizeof linea_smart1, "Modelo: %s", modelo);
-	snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s (junto %d)", serie, junto);
+	snprintf(linea_smart2, sizeof linea_smart2, "Serie: %s (combo %d)", serie, combo_bueno);
 
-	status = ata_fisico(object, junto, 0xD0, 0xB0, data);
+	status = ata_combo(object, combo_bueno, 0xD0, 0xB0, data);
 	(void)ObDereferenceObject(object);
 	if (!NT_SUCCESS(status)) {
 		snprintf(linea_horas, sizeof linea_horas, "SMART READ: 0x%08X", (unsigned)status);
