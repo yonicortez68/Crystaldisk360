@@ -16,7 +16,6 @@ typedef ULARGE_INTEGER *PULARGE_INTEGER;
 #define FALSE 0
 #endif
 
-/* GetDiskFreeSpaceExA no existe en xsdk: se implementa con statvfs. */
 BOOL GetDiskFreeSpaceExA(LPCSTR path,
                          PULARGE_INTEGER free_caller,
                          PULARGE_INTEGER total,
@@ -69,5 +68,10 @@ int main(void)
     leer_espacio(".");
 
     printf("\nListo.\n");
+    fflush(stdout);
+
+    while (1) {
+    }
+
     return 0;
 }
