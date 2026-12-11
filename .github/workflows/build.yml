@@ -25,7 +25,8 @@ jobs:
           fi
           make -j$(nproc)
           echo "=== API KERNEL ==="
-          sed -n '60,110p;445,465p' include/xsdk/kernel.h
+          grep -n -B3 -A10 "} OBJECT_ATTRIBUTES;\|} ANSI_STRING;\|} IO_STATUS_BLOCK;" include/xsdk/kernel.h || true
+          grep -rn "NtCreateFile" samples/ src/ include/ | head -20 || true
           make samples SAMPLES=hello
       - name: subir artefacto 
         uses: actions/upload-artifact@v4
