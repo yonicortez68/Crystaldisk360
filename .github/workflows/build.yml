@@ -25,7 +25,7 @@ jobs:
           fi
           make -j$(nproc)
           echo "=== API KERNEL ==="
-          grep -rn -i "QueryVolume\|DiskFree\|FsSize\|free_space\|freespace" include/ || true
+          sed -n '60,110p;445,465p' include/xsdk/kernel.h
           make samples SAMPLES=hello
       - name: subir artefacto 
         uses: actions/upload-artifact@v4
