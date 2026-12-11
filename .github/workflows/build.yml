@@ -24,9 +24,9 @@ jobs:
             bash ./tools/toolchain/build.sh
           fi
           make -j$(nproc)
-          make samples SAMPLES=hello
           echo "=== API KERNEL ==="
           sed -n '420,450p;620,650p' include/xsdk/kernel.h
+          make samples SAMPLES=hello
       - name: subir artefacto 
         uses: actions/upload-artifact@v4
         with:
