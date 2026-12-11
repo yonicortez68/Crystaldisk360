@@ -5,15 +5,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: Instalar dependencias
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential flex bison texinfo libgmp-dev libmpfr-dev libmpc-dev zlib1g-dev curl wget file cmake ninja-build
+
       - name: Cache compilador
         uses: actions/cache@v4
         with:
           path: ~/xsdk-gcc
           key: xsdk-gcc-v2
+
       - name: Compilar
         run: |
           git clone --depth 1 https://github.com/xenosworks/xsdk.git
@@ -24,12 +27,11 @@ jobs:
             bash ./tools/toolchain/build.sh
           fi
           make -j$(nproc)
-          echo "=== API KERNEL ==="
-          grep -n -B3 -A10 "} OBJECT_ATTRIBUTES;\|} ANSI_STRING;\|} IO_STATUS_BLOCK;" include/xsdk/kernel.h || true
-          grep -rn "NtCreateFile" samples/ src/ include/ | head -20 || true
           make samples SAMPLES=hello
-      - name: subir artefacto 
+
+      - name: Subir artefacto
         uses: actions/upload-artifact@v4
         with:
           name: CrystalDisk360
           path: xsdk/build/samples/hello/hello.xex
+          if-no-files-found: error
