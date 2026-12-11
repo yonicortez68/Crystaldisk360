@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include "xsdk/gpu.h"
 #include "xsdk/kernel.h"
@@ -20,8 +21,13 @@ enum {
 	CLEAR_ARGB = 0xFF0A0E14,
 	BLOQUE = 1024 * 1024,
 	TRAMO = 64,
-	POR_ARCHIVO = 256,
+	ESCRITURA_MB = 256,
 	MARGEN = 55,
+	MAX_LINEAS = 14,
+	MAX_MUESTRAS = 2000,
+	MAX_TRAMOS = 64,
+	MAX_CANDIDATOS = 256,
+	MAX_ELEGIDOS = 16,
 	C_TITULO = 0xFF00E5FF,
 	C_TEXTO = 0xFFF0F0F0,
 	C_GRIS = 0xFF808890,
@@ -35,9 +41,9 @@ enum {
 static uint32_t g_width;
 static uint32_t g_height;
 static uint8_t *buf;
-static char lineas[14][96];
-static uint32_t colores[14];
-static int escalas[14];
+static char lineas[MAX_LINEAS][96];
+static uint32_t colores[MAX_LINEAS];
+static int escalas[MAX_LINEAS];
 static int total_lineas;
 static int escala = 2;
 
@@ -54,6 +60,11 @@ static uint32_t ms_entre(uint64_t inicio, uint64_t fin)
 	return (uint32_t)((fin - inicio) / 50000);
 }
 
+static uint32_t us_entre(uint64_t inicio, uint64_t fin)
+{
+	return (uint32_t)((fin - inicio) / 50);
+}
+
 static uint32_t botones(void)
 {
 	INPUT_STATE input = { 0 };
@@ -64,6 +75,8 @@ static uint32_t botones(void)
 
 static void agregar(uint32_t color, const char *texto)
 {
+	if (total_lineas >= MAX_LINEAS)
+		return;
 	colores[total_lineas] = color;
 	escalas[total_lineas] = escala;
 	snprintf(lineas[total_lineas++], 96, "%s", texto);
@@ -71,6 +84,8 @@ static void agregar(uint32_t color, const char *texto)
 
 static void agregar_nota(const char *texto)
 {
+	if (total_lineas >= MAX_LINEAS)
+		return;
 	colores[total_lineas] = C_NOTA;
 	escalas[total_lineas] = 1;
 	snprintf(lineas[total_lineas++], 96, "%s", texto);
@@ -86,12 +101,14 @@ static void dibujar(const char *titulo, const char *fase, int porcentaje)
 	xsdk_text_draw(MARGEN, 78, 1, C_GRIS, "Salud de tu disco duro");
 	xsdk_text_draw(MARGEN, 102, 1, C_GRIS, "------------------------------");
 	xsdk_text_draw(MARGEN, 125, 2, C_TEXTO, titulo);
-	int y = 180;
+	int y = 175;
 	for (int i = 0; i < total_lineas; i++) {
 		xsdk_text_draw(MARGEN, y, escalas[i], colores[i], lineas[i]);
-		y += escalas[i] == 2 ? 38 : 24;
+		y += escalas[i] == 2 ? 34 : 22;
 	}
 	if (porcentaje >= 0) {
+		if (porcentaje > 100)
+			porcentaje = 100;
 		char barra[24];
 		int llenos = porcentaje * 16 / 100;
 		barra[0] = '[';
@@ -113,196 +130,126 @@ static bool cancelado(void)
 	return (botones() & INPUT_GAMEPAD_B) != 0;
 }
 
-static void nombre_archivo(char *destino, int indice)
+static int comparar_u32(const void *a, const void *b)
 {
-	snprintf(destino, 64, "Hdd:\\CrystalDisk360_%d.tmp", indice);
+	uint32_t x = *(const uint32_t *)a;
+	uint32_t y = *(const uint32_t *)b;
+	return (x > y) - (x < y);
 }
 
-static void borrar_temporales(int archivos)
+static void indice(unsigned seq, unsigned peor_tramo,
+	uint32_t p95_us, uint32_t lentas, int aleatorias)
 {
-	char ruta[64];
-	for (int i = 0; i < archivos; i++) {
-		nombre_archivo(ruta, i);
-		remove(ruta);
+	int c_seq = seq < 35 ? (int)(35 - seq) : 0;
+	int c_tramo = peor_tramo < 30 ? (int)(30 - peor_tramo) : 0;
+	int c_lentas = 0;
+	if (aleatorias > 0) {
+		c_lentas = (int)(lentas * 100 / (uint32_t)aleatorias);
+		if (c_lentas > 20)
+			c_lentas = 20;
 	}
-}
-
-static void veredicto(unsigned seq, uint32_t peor, uint32_t lentas, unsigned peor_tramo)
-{
-	int vida = 100;
-	if (seq < 35)
-		vida -= (int)(35 - seq);
-	if (peor_tramo < 30)
-		vida -= (int)(30 - peor_tramo);
-	vida -= (int)lentas * 2;
-	if (peor > 100)
-		vida -= (int)(peor - 100) / 20;
-	if (vida < 0)
-		vida = 0;
-	if (vida > 100)
-		vida = 100;
+	int c_p95 = p95_us > 50000 ? (int)((p95_us - 50000) / 10000) : 0;
+	int total = 100 - c_seq - c_tramo - c_lentas - c_p95;
+	if (total < 0)
+		total = 0;
 	const char *texto = "SANO";
 	uint32_t color = C_VERDE;
-	if (vida < 80) {
+	if (total < 80) {
 		texto = "SOSPECHOSO";
 		color = C_AMARILLO;
 	}
-	if (vida < 50) {
+	if (total < 50) {
 		texto = "CRITICO";
 		color = C_ROJO;
 	}
 	char linea[96];
-	snprintf(linea, sizeof linea, "Vida: %d%%", vida);
+	snprintf(linea, sizeof linea, "Indice: %d  %s", total, texto);
 	agregar(color, linea);
-	agregar_nota("(excluyendo horas de uso)");
-	snprintf(linea, sizeof linea, "Veredicto: %s", texto);
-	agregar(color, linea);
+	snprintf(linea, sizeof linea,
+		"Castigos: seq-%d tramo-%d lentas-%d p95-%d",
+		c_seq, c_tramo, c_lentas, c_p95);
+	agregar_nota(linea);
 }
 
-static void prueba(const char *nombre, int bloques, int aleatorias)
+static void historial(int bloques, unsigned seq,
+	uint32_t promedio_us, uint32_t p95_us)
 {
-	escala = 2;
-	total_lineas = 0;
-	int archivos = bloques / (int)POR_ARCHIVO;
-	for (int i = 0; i < (int)BLOQUE; i++)
-		buf[i] = (uint8_t)(i * 31);
-	uint64_t t0 = ahora();
-	for (int a = 0; a < archivos; a++) {
-		char ruta[64];
-		nombre_archivo(ruta, a);
-		FILE *f = fopen(ruta, "wb");
-		if (!f) {
-			agregar(C_ROJO, "Error al crear archivo");
-			borrar_temporales(archivos);
-			return;
-		}
-		for (int i = 0; i < (int)POR_ARCHIVO; i++) {
-			fwrite(buf, 1, BLOQUE, f);
-			if (i % 16 == 0) {
-				dibujar(nombre, "Escribiendo", (a * (int)POR_ARCHIVO + i) * 100 / bloques);
-				if (cancelado()) {
-					fclose(f);
-					borrar_temporales(archivos);
-					agregar(C_AMARILLO, "Cancelado");
-					return;
-				}
-			}
-		}
+	unsigned seq_ant = 0;
+	FILE *f = fopen("Hdd:\\CrystalDisk360_historial_v4.txt", "r");
+	if (f) {
+		int b;
+		unsigned s;
+		uint32_t p, q;
+		while (fscanf(f, "%d %u %u %u", &b, &s, &p, &q) == 4)
+			if (b == bloques)
+				seq_ant = s;
 		fclose(f);
 	}
 	char linea[96];
-	uint32_t ms_escritura = ms_entre(t0, ahora());
-	snprintf(linea, sizeof linea, "Escritura: %u MB/s",
-		ms_escritura ? (unsigned)(bloques * 1000 / (int)ms_escritura) : 0);
-	agregar(C_TEXTO, linea);
-
-	unsigned peor_tramo = 9999;
-	int peor_en = 0;
-	int leidos = 0;
-	t0 = ahora();
-	uint64_t t_tramo = ahora();
-	for (int a = 0; a < archivos; a++) {
-		char ruta[64];
-		nombre_archivo(ruta, a);
-		FILE *f = fopen(ruta, "rb");
-		if (!f)
-			continue;
-		for (int i = 0; i < (int)POR_ARCHIVO; i++) {
-			fread(buf, 1, BLOQUE, f);
-			leidos++;
-			if (leidos % (int)TRAMO == 0) {
-				uint32_t ms = ms_entre(t_tramo, ahora());
-				unsigned mbps = ms ? (unsigned)((int)TRAMO * 1000 / (int)ms) : 0;
-				if (mbps < peor_tramo) {
-					peor_tramo = mbps;
-					peor_en = leidos - (int)TRAMO;
-				}
-				t_tramo = ahora();
-			}
-			if (i % 16 == 0) {
-				dibujar(nombre, "Leyendo", leidos * 100 / bloques);
-				if (cancelado()) {
-					fclose(f);
-					borrar_temporales(archivos);
-					agregar(C_AMARILLO, "Cancelado");
-					return;
-				}
-			}
-		}
+	if (seq_ant)
+		snprintf(linea, sizeof linea,
+			"Esta prueba antes: %u MB/s", seq_ant);
+	else
+		snprintf(linea, sizeof linea, "Primera vez en esta prueba");
+	agregar(C_NOTA, linea);
+	f = fopen("Hdd:\\CrystalDisk360_historial_v4.txt", "a");
+	if (f) {
+		fprintf(f, "%d %u %u %u\n", bloques, seq, promedio_us, p95_us);
 		fclose(f);
 	}
-	uint32_t ms_lectura = ms_entre(t0, ahora());
-	unsigned seq = ms_lectura ? (unsigned)(bloques * 1000 / (int)ms_lectura) : 0;
-	snprintf(linea, sizeof linea, "Lectura: %u MB/s", seq);
-	agregar(C_TEXTO, linea);
-	if (bloques >= 1024) {
-		snprintf(linea, sizeof linea, "Peor tramo: %u MB/s", peor_tramo);
-		agregar(peor_tramo < 15 ? C_ROJO : C_TEXTO, linea);
-		snprintf(linea, sizeof linea, "  en %d MB", peor_en);
-		agregar(C_GRIS, linea);
-	} else {
-		peor_tramo = seq;
-	}
-
-	uint32_t peor = 0;
-	uint32_t lentas = 0;
-	uint64_t total = 0;
-	srand(12345);
-	for (int i = 0; i < aleatorias; i++) {
-		char ruta[64];
-		nombre_archivo(ruta, rand() % archivos);
-		FILE *f = fopen(ruta, "rb");
-		if (!f)
-			continue;
-		long pos = (long)(rand() % ((int)POR_ARCHIVO * 1024 - 4)) * 1024;
-		fseek(f, pos, SEEK_SET);
-		uint64_t ti = ahora();
-		fread(buf, 1, 4096, f);
-		uint32_t ms = ms_entre(ti, ahora());
-		fclose(f);
-		total += ms;
-		if (ms > peor)
-			peor = ms;
-		if (ms > 50)
-			lentas++;
-		if (i % 50 == 0) {
-			dibujar(nombre, "Aleatorio", i * 100 / aleatorias);
-			if (cancelado()) {
-				borrar_temporales(archivos);
-				agregar(C_AMARILLO, "Cancelado");
-				return;
-			}
-		}
-	}
-	borrar_temporales(archivos);
-	snprintf(linea, sizeof linea, "Aleatorio: %u ms",
-		(unsigned)(total / (uint64_t)aleatorias));
-	agregar(C_TEXTO, linea);
-	snprintf(linea, sizeof linea, "Peor: %u ms Lentas: %u",
-		(unsigned)peor, (unsigned)lentas);
-	agregar(lentas > 0 ? C_AMARILLO : C_TEXTO, linea);
-	veredicto(seq, peor, lentas, peor_tramo);
 }
 
-static uint64_t bytes_leidos;
-static int archivos_leidos;
-static bool parar;
+struct candidato {
+	char ruta[256];
+	unsigned long long tam;
+};
 
-static void leer_carpeta(const char *ruta, int profundidad)
+static struct candidato candidatos[MAX_CANDIDATOS];
+static int n_candidatos;
+static int elegidos_idx[MAX_ELEGIDOS];
+static int n_elegidos;
+static unsigned ultimo_mas_lento;
+static char ultimo_nombre_lento[64];
+
+static void anotar_candidato(const char *ruta, unsigned long long tam)
 {
-	if (parar || profundidad > 4 || bytes_leidos >= 1024ULL * 1024 * 1024)
+	if (tam < 16ULL * 1024 * 1024)
+		return;
+	if (n_candidatos < MAX_CANDIDATOS) {
+		snprintf(candidatos[n_candidatos].ruta, 256, "%s", ruta);
+		candidatos[n_candidatos].tam = tam;
+		n_candidatos++;
+		return;
+	}
+	int menor = 0;
+	for (int i = 1; i < n_candidatos; i++)
+		if (candidatos[i].tam < candidatos[menor].tam)
+			menor = i;
+	if (tam > candidatos[menor].tam) {
+		snprintf(candidatos[menor].ruta, 256, "%s", ruta);
+		candidatos[menor].tam = tam;
+	}
+}
+
+static void buscar_candidatos(const char *ruta, int profundidad)
+{
+	if (profundidad > 6)
 		return;
 	DIR *dir = opendir(ruta);
 	if (!dir)
 		return;
 	struct dirent *entrada;
-	while ((entrada = readdir(dir)) != NULL && !parar) {
+	while ((entrada = readdir(dir)) != NULL) {
 		if (entrada->d_name[0] == '.')
+			continue;
+		if (strncmp(entrada->d_name, "CrystalDisk360", 14) == 0)
 			continue;
 		char completo[512];
 		size_t largo_ruta = strlen(ruta);
 		size_t largo_nombre = strlen(entrada->d_name);
 		if (largo_ruta + largo_nombre + 2 >= sizeof completo)
+			continue;
+		if (largo_ruta + largo_nombre >= 256)
 			continue;
 		memcpy(completo, ruta, largo_ruta);
 		memcpy(completo + largo_ruta, entrada->d_name, largo_nombre + 1);
@@ -311,54 +258,290 @@ static void leer_carpeta(const char *ruta, int profundidad)
 			closedir(sub);
 			completo[largo_ruta + largo_nombre] = '\\';
 			completo[largo_ruta + largo_nombre + 1] = '\0';
-			leer_carpeta(completo, profundidad + 1);
+			buscar_candidatos(completo, profundidad + 1);
 			continue;
 		}
-		FILE *f = fopen(completo, "rb");
+		struct stat st;
+		if (stat(completo, &st) == 0)
+			anotar_candidato(completo,
+				(unsigned long long)st.st_size);
+	}
+	closedir(dir);
+}
+
+static int comparar_candidato(const void *a, const void *b)
+{
+	unsigned long long x = ((const struct candidato *)a)->tam;
+	unsigned long long y = ((const struct candidato *)b)->tam;
+	return (y > x) - (y < x);
+}
+
+static bool preparar_elegidos(const char *nombre)
+{
+	n_candidatos = 0;
+	n_elegidos = 0;
+	dibujar(nombre, "Buscando archivos", 0);
+	buscar_candidatos("Hdd:\\Content\\", 0);
+	if (n_candidatos == 0)
+		buscar_candidatos("Hdd:\\", 0);
+	if (n_candidatos == 0)
+		return false;
+	qsort(candidatos, n_candidatos,
+		sizeof(struct candidato), comparar_candidato);
+	n_elegidos = n_candidatos < MAX_ELEGIDOS ?
+		n_candidatos : MAX_ELEGIDOS;
+	for (int e = 0; e < n_elegidos; e++)
+		elegidos_idx[e] = n_elegidos == 1 ? 0
+			: e * (n_candidatos - 1) / (n_elegidos - 1);
+	return true;
+}
+
+static bool velocidad_escritura(const char *nombre)
+{
+	for (int i = 0; i < (int)BLOQUE; i++)
+		buf[i] = (uint8_t)(i * 31);
+	FILE *f = fopen("Hdd:\\CrystalDisk360_escritura.tmp", "wb");
+	if (!f) {
+		agregar(C_ROJO, "Error al crear temporal");
+		return false;
+	}
+	setvbuf(f, NULL, _IONBF, 0);
+	uint64_t t0 = ahora();
+	for (int i = 0; i < (int)ESCRITURA_MB; i++) {
+		fwrite(buf, 1, BLOQUE, f);
+		if (i % 16 == 0) {
+			uint64_t td = ahora();
+			dibujar(nombre, "Escribiendo", i * 100 / (int)ESCRITURA_MB);
+			t0 += ahora() - td;
+			if (cancelado()) {
+				fclose(f);
+				remove("Hdd:\\CrystalDisk360_escritura.tmp");
+				agregar(C_AMARILLO, "Cancelado");
+				return false;
+			}
+		}
+	}
+	fclose(f);
+	uint32_t ms = ms_entre(t0, ahora());
+	remove("Hdd:\\CrystalDisk360_escritura.tmp");
+	char linea[96];
+	snprintf(linea, sizeof linea, "Escritura: %u MB/s",
+		ms ? (unsigned)((int)ESCRITURA_MB * 1000 / (int)ms) : 0);
+	agregar(C_TEXTO, linea);
+	return true;
+}
+
+static bool leer_datos_reales(const char *nombre, int bloques,
+	unsigned *seq_out, unsigned *peor_tramo_out, int *peor_en_out,
+	unsigned *tramos, int *n_tramos_out, unsigned *mb_out)
+{
+	unsigned cuota_mb = (unsigned)bloques / (unsigned)n_elegidos;
+	if (cuota_mb < 16)
+		cuota_mb = 16;
+	uint64_t bytes_total = 0;
+	uint64_t t0 = ahora();
+	uint64_t t_tramo = ahora();
+	unsigned peor_tramo = 9999;
+	int peor_en = 0;
+	int n_tramos = 0;
+	ultimo_mas_lento = 9999;
+	ultimo_nombre_lento[0] = '\0';
+
+	for (int e = 0; e < n_elegidos; e++) {
+		int idx = elegidos_idx[e];
+		FILE *f = fopen(candidatos[idx].ruta, "rb");
 		if (!f)
 			continue;
+		setvbuf(f, NULL, _IONBF, 0);
+		uint64_t bytes_archivo = 0;
+		uint64_t t_archivo = ahora();
 		size_t n;
-		while ((n = fread(buf, 1, BLOQUE, f)) > 0) {
-			bytes_leidos += n;
-			if (bytes_leidos >= 1024ULL * 1024 * 1024)
-				break;
-			if ((bytes_leidos >> 20) % 64 == 0) {
-				dibujar("Solo lectura", "Leyendo", (int)(bytes_leidos * 100 / (1024ULL * 1024 * 1024)));
+		while (bytes_archivo < (uint64_t)cuota_mb * 1024 * 1024 &&
+			(n = fread(buf, 1, BLOQUE, f)) > 0) {
+			bytes_archivo += n;
+			uint64_t mb_total = (bytes_total + bytes_archivo) >> 20;
+			if (mb_total > 0 && mb_total % TRAMO == 0 &&
+				n == BLOQUE) {
+				uint32_t ms = ms_entre(t_tramo, ahora());
+				unsigned mbps = ms ?
+					(unsigned)((int)TRAMO * 1000 / (int)ms) : 0;
+				if (n_tramos < MAX_TRAMOS)
+					tramos[n_tramos++] = mbps;
+				if (mbps < peor_tramo) {
+					peor_tramo = mbps;
+					peor_en = (int)mb_total - (int)TRAMO;
+				}
+				t_tramo = ahora();
+			}
+			if (((bytes_archivo >> 20) % 16) == 0 && n == BLOQUE) {
+				uint64_t td = ahora();
+				dibujar(nombre, "Leyendo tus archivos",
+					(int)(mb_total * 100 / (unsigned)bloques));
+				uint64_t pausa = ahora() - td;
+				t0 += pausa;
+				t_tramo += pausa;
+				t_archivo += pausa;
 				if (cancelado()) {
-					parar = true;
-					break;
+					fclose(f);
+					agregar(C_AMARILLO, "Cancelado");
+					return false;
 				}
 			}
 		}
 		fclose(f);
-		archivos_leidos++;
+		bytes_total += bytes_archivo;
+		uint32_t ms = ms_entre(t_archivo, ahora());
+		unsigned mbps = ms ?
+			(unsigned)((bytes_archivo >> 20) * 1000 / ms) : 0;
+		if (mbps < ultimo_mas_lento &&
+			bytes_archivo >= 16ULL * 1024 * 1024) {
+			ultimo_mas_lento = mbps;
+			const char *base = strrchr(candidatos[idx].ruta, '\\');
+			snprintf(ultimo_nombre_lento,
+				sizeof ultimo_nombre_lento, "%s",
+				base ? base + 1 : candidatos[idx].ruta);
+		}
 	}
-	closedir(dir);
+	uint32_t ms = ms_entre(t0, ahora());
+	unsigned mb = (unsigned)(bytes_total >> 20);
+	*mb_out = mb;
+	*seq_out = ms ? mb * 1000 / ms : 0;
+	*peor_tramo_out = peor_tramo == 9999 ? *seq_out : peor_tramo;
+	*peor_en_out = peor_en;
+	*n_tramos_out = n_tramos;
+	return true;
+}
+
+static void prueba(const char *nombre, int bloques, int aleatorias)
+{
+	escala = 2;
+	total_lineas = 0;
+	char linea[96];
+
+	if (!preparar_elegidos(nombre)) {
+		agregar(C_ROJO, "Sin archivos grandes");
+		agregar_nota("(no se usan datos generados)");
+		return;
+	}
+	if (!velocidad_escritura(nombre))
+		return;
+
+	unsigned tramos[MAX_TRAMOS];
+	int n_tramos = 0;
+	unsigned seq = 0, peor_tramo = 0, mb = 0;
+	int peor_en = 0;
+	if (!leer_datos_reales(nombre, bloques, &seq, &peor_tramo,
+		&peor_en, tramos, &n_tramos, &mb))
+		return;
+
+	snprintf(linea, sizeof linea, "Lectura: %u MB/s (%u MB)", seq, mb);
+	agregar(C_TEXTO, linea);
+	if (bloques >= 1024 && n_tramos > 0) {
+		int lentos = 0;
+		for (int i = 0; i < n_tramos; i++)
+			if (tramos[i] < 20)
+				lentos++;
+		snprintf(linea, sizeof linea, "Peor tramo: %u en %d MB",
+			peor_tramo, peor_en);
+		agregar(peor_tramo < 15 ? C_ROJO : C_TEXTO, linea);
+		snprintf(linea, sizeof linea, "Zonas lentas: %d de %d",
+			lentos, n_tramos);
+		agregar(lentos > 0 ? C_AMARILLO : C_TEXTO, linea);
+	} else {
+		peor_tramo = seq;
+	}
+	if (ultimo_mas_lento != 9999) {
+		snprintf(linea, sizeof linea, "Archivo lento: %u MB/s",
+			ultimo_mas_lento);
+		agregar(ultimo_mas_lento < 15 ? C_ROJO : C_TEXTO, linea);
+	}
+
+	static uint32_t muestras[MAX_MUESTRAS];
+	int hechas = 0;
+	srand(12345);
+	for (int i = 0; i < aleatorias; i++) {
+		int idx = elegidos_idx[rand() % n_elegidos];
+		unsigned long long tam_kb = candidatos[idx].tam / 1024;
+		if (tam_kb > 2000000ULL)
+			tam_kb = 2000000ULL;
+		if (tam_kb <= 64)
+			continue;
+		uint32_t azar = ((uint32_t)rand() << 15) ^ (uint32_t)rand();
+		long pos = (long)(azar % (uint32_t)(tam_kb - 64)) * 1024;
+		uint64_t ti = ahora();
+		FILE *f = fopen(candidatos[idx].ruta, "rb");
+		if (!f)
+			continue;
+		setvbuf(f, NULL, _IONBF, 0);
+		fseek(f, pos, SEEK_SET);
+		fread(buf, 1, 65536, f);
+		fclose(f);
+		muestras[hechas++] = us_entre(ti, ahora());
+		if (i % 50 == 0) {
+			dibujar(nombre, "Aleatorio en tus archivos",
+				i * 100 / aleatorias);
+			if (cancelado()) {
+				agregar(C_AMARILLO, "Cancelado");
+				return;
+			}
+		}
+	}
+
+	qsort(muestras, hechas, sizeof(uint32_t), comparar_u32);
+	uint64_t suma = 0;
+	uint32_t lentas = 0;
+	for (int i = 0; i < hechas; i++) {
+		suma += muestras[i];
+		if (muestras[i] > 50000)
+			lentas++;
+	}
+	uint32_t promedio = hechas ? (uint32_t)(suma / (uint64_t)hechas) : 0;
+	uint32_t tipico = hechas ? muestras[hechas / 2] : 0;
+	uint32_t p95 = hechas ? muestras[hechas * 95 / 100] : 0;
+	uint32_t peor = hechas ? muestras[hechas - 1] : 0;
+
+	snprintf(linea, sizeof linea, "Aleatorio: %u.%u ms prom",
+		promedio / 1000, promedio % 1000 / 100);
+	agregar(C_TEXTO, linea);
+	snprintf(linea, sizeof linea, "Tipico: %u.%u  p95: %u ms",
+		tipico / 1000, tipico % 1000 / 100, p95 / 1000);
+	agregar(C_TEXTO, linea);
+	snprintf(linea, sizeof linea, "Peor: %u ms Lentas: %u/%d",
+		peor / 1000, (unsigned)lentas, hechas);
+	agregar(lentas > 0 ? C_AMARILLO : C_TEXTO, linea);
+	historial(bloques, seq, promedio, p95);
+	indice(seq, peor_tramo, p95, lentas, hechas);
 }
 
 static void solo_lectura(void)
 {
 	escala = 2;
 	total_lineas = 0;
-	bytes_leidos = 0;
-	archivos_leidos = 0;
-	parar = false;
-	uint64_t t0 = ahora();
-	leer_carpeta("Hdd:\\", 0);
-	uint32_t ms = ms_entre(t0, ahora());
-	unsigned mb = (unsigned)(bytes_leidos >> 20);
-	unsigned seq = ms ? mb * 1000 / ms : 0;
 	char linea[96];
-	snprintf(linea, sizeof linea, "Leidos: %u MB", mb);
-	agregar(C_TEXTO, linea);
-	snprintf(linea, sizeof linea, "Archivos: %d", archivos_leidos);
+	if (!preparar_elegidos("Solo lectura")) {
+		agregar(C_ROJO, "Sin archivos grandes");
+		return;
+	}
+	unsigned tramos[MAX_TRAMOS];
+	int n_tramos = 0;
+	unsigned seq = 0, peor_tramo = 0, mb = 0;
+	int peor_en = 0;
+	if (!leer_datos_reales("Solo lectura", 1024, &seq, &peor_tramo,
+		&peor_en, tramos, &n_tramos, &mb))
+		return;
+	snprintf(linea, sizeof linea, "Muestra: %u MB en %d archivos",
+		mb, n_elegidos);
 	agregar(C_TEXTO, linea);
 	snprintf(linea, sizeof linea, "Lectura: %u MB/s", seq);
 	agregar(C_TEXTO, linea);
-	if (parar)
-		agregar(C_AMARILLO, "Cancelado");
-	else
-		veredicto(seq, 0, 0, seq);
+	if (ultimo_mas_lento != 9999) {
+		snprintf(linea, sizeof linea, "Mas lento: %u MB/s",
+			ultimo_mas_lento);
+		agregar(ultimo_mas_lento < 15 ? C_ROJO : C_TEXTO, linea);
+		agregar_nota(ultimo_nombre_lento);
+	}
+	agregar_nota("(datos ya escritos, sin generar nada)");
+	indice(seq, seq, 0, 0, 0);
 }
 
 static void esperar_soltar(uint32_t boton)
@@ -396,14 +579,14 @@ static void menu(void)
 	for (;;) {
 		escala = 1;
 		total_lineas = 0;
-		agregar(C_VERDE, "A  Rapida     256 MB  15 seg");
-		agregar(C_GRIS, "   veredicto general");
-		agregar(C_AMARILLO, "Y  Completa   1 GB    1 min");
+		agregar(C_VERDE, "A  Rapida     256 MB de tus archivos");
+		agregar(C_GRIS, "   mas escritura de 256 MB");
+		agregar(C_AMARILLO, "Y  Completa   1 GB de tus archivos");
 		agregar(C_GRIS, "   busca zonas lentas");
-		agregar(C_AZUL, "X  Profunda   4 GB    4 min");
+		agregar(C_AZUL, "X  Profunda   4 GB de tus archivos");
 		agregar(C_GRIS, "   revision a fondo");
 		agregar(C_ROJO, "B  Solo lectura");
-		agregar(C_GRIS, "   lee tus archivos");
+		agregar(C_GRIS, "   1 GB, sin escribir nada");
 		agregar(C_GRIS, "Back  Salir a Aurora");
 		agregar_espacio();
 		dibujar("Elige una prueba", "", -1);
