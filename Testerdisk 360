@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/statvfs.h>
 #include "xsdk/gpu.h"
 #include "xsdk/kernel.h"
 #include "xsdk/log.h"
@@ -366,6 +367,30 @@ static void esperar_soltar(uint32_t boton)
 		dibujar("Resultados", "", -1);
 }
 
+static void agregar_espacio(void)
+{
+	static char linea[96];
+	static bool listo;
+	if (!listo) {
+		struct statvfs vfs;
+		if (statvfs("Hdd:\\", &vfs) == 0) {
+			uint64_t bloque = vfs.f_frsize ? (uint64_t)vfs.f_frsize : (uint64_t)vfs.f_bsize;
+			uint64_t total = (uint64_t)vfs.f_blocks * bloque;
+			uint64_t libre = (uint64_t)vfs.f_bfree * bloque;
+			snprintf(linea, sizeof linea,
+				"Hdd: %llu.%llu GB total, %llu.%llu GB libres",
+				(unsigned long long)(total / 1000000000ULL),
+				(unsigned long long)(total / 100000000ULL % 10),
+				(unsigned long long)(libre / 1000000000ULL),
+				(unsigned long long)(libre / 100000000ULL % 10));
+		} else {
+			snprintf(linea, sizeof linea, "Hdd: no se pudo leer el espacio");
+		}
+		listo = true;
+	}
+	agregar(C_NOTA, linea);
+}
+
 static void menu(void)
 {
 	for (;;) {
@@ -380,6 +405,7 @@ static void menu(void)
 		agregar(C_ROJO, "B  Solo lectura");
 		agregar(C_GRIS, "   lee tus archivos");
 		agregar(C_GRIS, "Back  Salir a Aurora");
+		agregar_espacio();
 		dibujar("Elige una prueba", "", -1);
 		uint32_t b = botones();
 		if (b & INPUT_GAMEPAD_BACK)
