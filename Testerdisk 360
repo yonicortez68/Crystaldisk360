@@ -28,8 +28,11 @@ static FILE *logf;
 
 static void agregar(const char *texto)
 {
-	if (nlineas < (int)LINEAS)
-		strncpy(lineas[nlineas], texto, 95); lineas[nlineas][95]=0; nlineas++;
+	if (nlineas < (int)LINEAS) {
+		strncpy(lineas[nlineas], texto, 95);
+		lineas[nlineas][95] = 0;
+		nlineas++;
+	}
 	if (logf)
 		fprintf(logf, "%s\n", texto);
 	xsdk_log_write("SmartProbe: %s", texto);
