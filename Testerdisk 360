@@ -29,7 +29,7 @@ static FILE *logf;
 static void agregar(const char *texto)
 {
 	if (nlineas < LINEAS)
-		snprintf(lineas[nlineas++], 96, "%s", texto);
+		strncpy(lineas[nlineas], texto, 95); lineas[nlineas][95]=0; nlineas++;
 	if (logf)
 		fprintf(logf, "%s\n", texto);
 	xsdk_log_write("SmartProbe: %s", texto);
@@ -55,7 +55,7 @@ static void prueba_ioctl(const char *ruta, uint32_t objeto, uint32_t ioctl,
 {
 	char texto[96];
 	if (!objeto) {
-		snprintf(texto, sizeof texto, "%s %s sin objeto", ruta, nombre);
+		snprintf(texto, sizeof texto, "%.20s %.20s sin objeto", ruta, nombre);
 		agregar(texto);
 		return;
 	}
@@ -77,7 +77,7 @@ static void prueba_ioctl(const char *ruta, uint32_t objeto, uint32_t ioctl,
 	uint32_t returned = 0;
 	NTSTATUS status = IoSynchronousDeviceIoControlRequest(
 		ioctl, objeto, buf, 548, buf, 548, &returned);
-	snprintf(texto, sizeof texto, "%s %06X %-9s st%08X ret%u datos%d",
+	snprintf(texto, sizeof texto, "%.10s %06X %.9s st%08X ret%u datos%d",
 		ruta, (unsigned)ioctl, nombre, (unsigned)status,
 		(unsigned)returned, hay_datos(36, 548));
 	agregar(texto);
@@ -109,7 +109,7 @@ static void bateria(void)
 	for (int i = 0; i < 3; i++) {
 		uint32_t objeto = 0;
 		NTSTATUS st = abrir(rutas[i], &objeto);
-		snprintf(texto, sizeof texto, "abrir %s st%08X obj%u",
+		snprintf(texto, sizeof texto, "abrir %.10s st%08X obj%u",
 			nombres[i], (unsigned)st, (unsigned)objeto);
 		agregar(texto);
 		if (!objeto)
